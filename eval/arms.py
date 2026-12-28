@@ -7,16 +7,16 @@ import sys
 import tempfile
 import time
 
-from eval.runner import exec_stream
+from eval.runner import TOKENS, exec_stream
 
 SNAKE = ("input_tokens", "cache_creation_input_tokens", "output_tokens", "cache_read_input_tokens")
 CAMEL = ("inputTokens", "cacheCreationInputTokens", "outputTokens", "cacheReadInputTokens")
 PI_FLAGS = ("--mode", "json", "--no-session")
 CLAUDE_FLAGS = (
     "-p --output-format stream-json --verbose --no-session-persistence"
-    " --permission-mode bypassPermissions --setting-sources project"
+    " --permission-mode bypassPermissions"
 ).split()
-ESTIMATED_WALL_KILL_RATES = {
+RATES = {
     "claude-fable-5-2": (8, 10, 40, 0.2),
     "claude-fable-5-1": (10, 12.5, 50, 0.25),
     "claude-fable": (10, 12.5, 50, 1),
@@ -35,10 +35,13 @@ def _exec_arm(cmd, on_line, **kw):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(143)
 
+    def handle(line):
+        print(line, flush=True)
+        return on_line(line)
+
     start, prev = time.monotonic(), signal.signal(signal.SIGTERM, on_term)
     try:
-        rc, elapsed, timed_out, _ = exec_stream(cmd, None, on_line, on_err=sys.stderr.write, **kw)
-        return rc, elapsed, timed_out
+        return exec_stream(cmd, None, handle, on_err=sys.stderr.write, **kw)[:3]
     except SystemExit:
         return -signal.SIGTERM, time.monotonic() - start, True
     finally:
@@ -55,7 +58,7 @@ def _pi_usage(ev):
 
 
 def parse_pi_jsonl(lines):
-    totals = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "dollars": 0.0}
+    totals = {k: 0 for k in TOKENS} | {"cache_write_dollars": 0.0, "dollars": 0.0}
     stop = model = None
     for ev in (json.loads(s) for line in lines if (s := line.strip()).startswith("{")):
         if (
@@ -65,18 +68,38 @@ def parse_pi_jsonl(lines):
             stop = m.get("stopReason")
             model = m.get("responseModel") or m.get("model") or model
         if u := _pi_usage(ev):
-            totals["input_tokens"] += int(u.get("input", 0)) + int(u.get("cacheWrite", 0))
+            cw, cost = int(u.get("cacheWrite", 0)), u.get("cost") or {}
+            totals["input_tokens"] += int(u.get("input", 0)) + cw
             totals["output_tokens"] += int(u.get("output", 0))
             totals["cache_read_tokens"] += int(u.get("cacheRead", 0))
-            totals["dollars"] += float((u.get("cost") or {}).get("total", 0.0))
+            totals["cache_write_tokens"] += cw
+            totals["cache_write_dollars"] += float(cost.get("cacheWrite", 0.0))
+            totals["dollars"] += float(cost.get("total", 0.0))
     return totals, stop, model
 
 
+def _rate(model):
+    for p, r in RATES.items():
+        if model and p in model:
+            return r
+    raise KeyError(f"unknown model rate: {model!r}")
+
+
+def _cw_cost(model, u, kw):
+    rate = _rate(model)
+    cw = int(u.get(kw, 0))
+    cw1h = int(
+        u.get("cacheCreationEphemeral1hInputTokens")
+        or (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+        or 0
+    )
+    return ((cw - cw1h) * rate[1] + cw1h * rate[0] * 2) / 1e6
+
+
 def _price(model, u):
-    for prefix, rate in ESTIMATED_WALL_KILL_RATES.items():
-        if model and model.startswith(prefix):
-            return sum(int(u.get(k, 0)) * c for k, c in zip(SNAKE, rate)) / 1e6
-    return 0.0
+    rate = _rate(model)
+    other = sum(int(u.get(k, 0)) * c for k, c in zip(SNAKE, rate) if k != SNAKE[1]) / 1e6
+    return other + _cw_cost(model, u, SNAKE[1])
 
 
 def parse_claude_jsonl(lines):
@@ -93,19 +116,20 @@ def parse_claude_jsonl(lines):
             res = ev
             model = model or next(iter(ev.get("modelUsage") or ()), None)
     rows, (ki, kw, ko, kr) = (
-        (list(res["modelUsage"].values()), CAMEL)
+        ([(u.get("canonicalModel") or m, u) for m, u in res["modelUsage"].items()], CAMEL)
         if res and res.get("modelUsage")
-        else ([res.get("usage") or {}] if res else [u for _, u in seen.values()], SNAKE)
+        else (
+            [(model, res["usage"])] if res and res.get("usage") else list(seen.values()),
+            SNAKE,
+        )
     )
-    dollars = (
-        float(res.get("total_cost_usd", 0.0))
-        if res
-        else sum(_price(m, u) for m, u in seen.values())
-    )
+    dollars = float(res.get("total_cost_usd", 0.0)) if res else sum(_price(m, u) for m, u in rows)
     totals = {
-        "input_tokens": sum(int(u.get(ki, 0)) + int(u.get(kw, 0)) for u in rows),
-        "output_tokens": sum(int(u.get(ko, 0)) for u in rows),
-        "cache_read_tokens": sum(int(u.get(kr, 0)) for u in rows),
+        "input_tokens": sum(int(u.get(ki, 0)) + int(u.get(kw, 0)) for _, u in rows),
+        "output_tokens": sum(int(u.get(ko, 0)) for _, u in rows),
+        "cache_read_tokens": sum(int(u.get(kr, 0)) for _, u in rows),
+        "cache_write_tokens": sum(int(u.get(kw, 0)) for _, u in rows),
+        "cache_write_dollars": sum(_cw_cost(m, u, kw) for m, u in rows),
         "dollars": dollars,
     }
     ok = res is not None and res.get("subtype") == "success" and not res.get("is_error")
@@ -117,7 +141,8 @@ def _finish(ok, elapsed, totals, model, killed=None):
     out = {
         "ok": ok and killed is None,
         "seconds": round(elapsed, 3),
-        **{k: int(totals[k]) for k in ("input_tokens", "output_tokens", "cache_read_tokens")},
+        **{k: int(totals[k]) for k in TOKENS},
+        "cache_write_dollars": round(float(totals["cache_write_dollars"]), 6),
         "dollars": round(float(totals["dollars"]), 6),
         "model": model,
     }
@@ -155,17 +180,17 @@ def run_pi(prompt, model, profile, max_dollars, extra):
     return _finish(ok, elapsed, totals, parsed_model or model, killed)
 
 
-def run_claude(prompt, model, max_dollars, extra):
+def run_claude(prompt, model, max_dollars, extra, setting_sources="project"):
     with tempfile.TemporaryDirectory(prefix="eval-claude-") as tmp:
         src = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         _copy_secret(src / ".credentials.json", Path(tmp) / ".credentials.json")
-        (Path(tmp) / ".claude.json").write_text(
-            json.dumps({"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}})
-        )
+        trust = {"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}}
+        (Path(tmp) / ".claude.json").write_text(json.dumps(trust))
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = tmp
         budget = ["--max-budget-usd", f"{max_dollars:.6g}"] if max_dollars is not None else []
-        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *budget, *extra, "--", prompt]
+        args = ["--setting-sources", setting_sources, *budget, *extra]
+        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *args, "--", prompt]
         lines = []
         rc, elapsed, timed_out = _exec_arm(
             cmd, lines.append, env=env, grace=0.8, stop_sig=signal.SIGINT
@@ -182,6 +207,7 @@ def main(argv=None):
         key = f"EVAL_{name.upper()}"
         p.add_argument(f"--{name}", default=os.environ.get(key), required=key not in os.environ)
     p.add_argument("--profile")
+    p.add_argument("--setting-sources", default="project")
     p.add_argument(
         "--max-dollars",
         type=float,
@@ -192,7 +218,7 @@ def main(argv=None):
     out = (
         run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra)
         if a.kind == "pi"
-        else run_claude(a.prompt, a.model, a.max_dollars, extra)
+        else run_claude(a.prompt, a.model, a.max_dollars, extra, a.setting_sources)
     )
     print(json.dumps(out), flush=True)
 

@@ -12,7 +12,7 @@ import time
 import uuid
 
 ROOT = str(Path(__file__).resolve().parent.parent)
-TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens")
+TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
 def _kill_tagged(pgid, tag, sig):
@@ -109,7 +109,38 @@ def checkout(repo, ref, dest):
     subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--detach", ref], check=True)
 
 
-def run_trial(arm, template, task, trial, max_dollars, max_seconds):
+def stream_api_seconds(lines, end_ts):
+    total, open_start, seen = 0.0, None, False
+    for line in lines:
+        if not (s := line.strip()).startswith("{"):
+            continue
+        with suppress(json.JSONDecodeError):
+            ev = json.loads(s)
+            if not isinstance(ev, dict):
+                continue
+            t = ev.get("type")
+            if t in ("message_start", "message_end"):
+                m = ev.get("message")
+                if isinstance(m, dict) and m.get("role") == "assistant":
+                    if t == "message_start" and isinstance(ts := m.get("timestamp"), (int, float)):
+                        open_start = ts / 1000.0
+                    elif t == "message_end":
+                        open_start = None
+                        if isinstance(dur := m.get("durationMs"), (int, float)):
+                            total += max(0.0, dur / 1000.0)
+                            seen = True
+            elif t == "result" and isinstance(api := ev.get("duration_api_ms"), (int, float)):
+                return max(0.0, api / 1000.0)
+    if open_start is not None:
+        return total + max(0.0, end_ts - open_start)
+    return total if seen else None
+
+
+def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
+    trial_dir = Path(run_dir).resolve() / "trials" / arm / task["id"] / str(trial)
+    trial_dir.mkdir(parents=True, exist_ok=True)
+    stream_path = trial_dir / "stream.jsonl"
+    stderr_path = trial_dir / "stderr.log"
     with tempfile.TemporaryDirectory(prefix="eval-") as tmp:
         workdir = Path(tmp) / "work"
         checkout(task["repo"], task["ref"], workdir)
@@ -130,6 +161,12 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
         rc, elapsed, timed_out, stderr = exec_stream(
             ["sh", "-c", cmd_str], max_seconds, lines.append, cwd=workdir, env=env, grace=2.0
         )
+        end_ts = time.time()
+        stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        stderr_path.write_text(stderr, encoding="utf-8")
+        secs = round(elapsed, 3)
+        api = stream_api_seconds(lines, end_ts)
+        api_s = None if api is None else round(api, 3)
         result = {}
         for s in reversed(lines):
             if (t := s.strip()).startswith("{"):
@@ -152,35 +189,52 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
         return {
             "arm": arm,
             "command": template,
+            "arm_command": cmd_str,
             "model": result.get("model"),
             "task": task["id"],
             "trial": trial,
             "ok": arm_ok and check_rc == 0 and not check_to,
-            "seconds": round(elapsed, 3),
+            "seconds": secs,
+            "api_seconds": api_s,
             **{k: int(result.get(k, 0)) for k in TOKENS},
+            "cache_write_dollars": round(float(result.get("cache_write_dollars", 0.0)), 6),
             "dollars": round(dollars, 6),
             "killed": killed,
             "stderr": stderr,
+            "stream_path": str(stream_path),
+            "stderr_path": str(stderr_path),
             "check_rc": check_rc,
             "check_timed_out": check_to,
             "check_output": check_output,
         }
 
 
-def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_seconds):
+def run_suite(tasks, arms, k, caps, run_dir):
+    base = Path(run_dir).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    run_d, run_s = caps["run_dollars"], caps["run_seconds"]
+    suite_d, suite_s = caps["suite_dollars"], caps["suite_seconds"]
     start, spent, trials, not_run, stopped = time.monotonic(), 0.0, [], [], None
-    schedule = [(i, t, a, p) for i in range(k) for t in tasks for a, p in arms.items()]
+    items, n = list(arms.items()), len(arms)
+    schedule = [
+        (i, t, *items[(i + ti + j) % n])
+        for i in range(k)
+        for ti, t in enumerate(tasks)
+        for j in range(n)
+    ]
     for idx, (i, task, arm, tpl) in enumerate(schedule):
-        rem_d, rem_s = suite_dollars - spent, suite_seconds - (time.monotonic() - start)
-        if round(rem_d, 6) < run_dollars or rem_s < run_seconds:
-            stopped = "suite_dollars" if round(rem_d, 6) < run_dollars else "suite_seconds"
+        rem_d, rem_s = suite_d - spent, suite_s - (time.monotonic() - start)
+        if round(rem_d, 6) < run_d or rem_s < run_s:
+            stopped = "suite_dollars" if round(rem_d, 6) < run_d else "suite_seconds"
             not_run = [{"arm": a, "task": t["id"], "trial": j} for j, t, a, _ in schedule[idx:]]
             break
-        rec = run_trial(arm, tpl, task, i, run_dollars, run_seconds)
+        rec = run_trial(arm, tpl, task, i, run_d, run_s, base)
         spent += rec["dollars"]
         trials.append(rec)
     return {
         "k": k,
+        "run_dir": str(base),
+        "caps": dict(caps),
         "arms": dict(arms),
         "tasks": [t["id"] for t in tasks],
         "trials": trials,

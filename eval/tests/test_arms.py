@@ -55,7 +55,7 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
                         "cacheWrite": 25,
                         "output": 40,
                         "cacheRead": 500,
-                        "cost": {"total": 0.01},
+                        "cost": {"cacheWrite": 0.004, "total": 0.01},
                     },
                 },
             }
@@ -93,7 +93,7 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
                         "cacheWrite": 10,
                         "output": 20,
                         "cacheRead": 100,
-                        "cost": {"total": 0.005},
+                        "cost": {"cacheWrite": 0.001, "total": 0.005},
                     }
                 },
             }
@@ -134,6 +134,8 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
     assert totals["input_tokens"] == 395
     assert totals["output_tokens"] == 125
     assert totals["cache_read_tokens"] == 1400
+    assert totals["cache_write_tokens"] == 35
+    assert totals["cache_write_dollars"] == pytest.approx(0.005)
     assert totals["dollars"] == pytest.approx(0.037)
 
     err_totals, err_stop, err_model = parse_pi_jsonl(
@@ -186,13 +188,13 @@ def test_parse_claude_dedup_and_model_usage() -> None:
                 "is_error": False,
                 "total_cost_usd": 0.042,
                 "modelUsage": {
-                    "model-a": {
+                    "claude-opus-5-6": {
                         "inputTokens": 100,
                         "cacheCreationInputTokens": 20,
                         "outputTokens": 30,
                         "cacheReadInputTokens": 400,
                     },
-                    "model-b": {
+                    "claude-haiku-5-5": {
                         "inputTokens": 50,
                         "cacheCreationInputTokens": 5,
                         "outputTokens": 10,
@@ -210,8 +212,62 @@ def test_parse_claude_dedup_and_model_usage() -> None:
         "input_tokens": 175,
         "output_tokens": 40,
         "cache_read_tokens": 500,
+        "cache_write_tokens": 25,
+        "cache_write_dollars": pytest.approx((20 * 5 + 5 * 0.125) / 1e6),
         "dollars": pytest.approx(0.042),
     }
+
+
+def test_parse_claude_cache_write_bedrock_and_1h_ttl() -> None:
+    events = [
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "total_cost_usd": 0.25,
+                "modelUsage": {
+                    "us.anthropic.claude-sonnet-5-5": {
+                        "canonicalModel": "claude-sonnet-5-5",
+                        "inputTokens": 100,
+                        "cacheCreationInputTokens": 60000,
+                        "cacheCreationEphemeral1hInputTokens": 10000,
+                        "outputTokens": 50,
+                        "cacheReadInputTokens": 1000,
+                    }
+                },
+            }
+        )
+    ]
+    totals, ok, _, _ = parse_claude_jsonl(events)
+    assert ok is True
+    assert totals["cache_write_tokens"] == 60000
+    assert totals["cache_write_dollars"] == pytest.approx((50000 * 2.5 + 10000 * 4.0) / 1e6)
+
+    wall_killed = [
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "id": "m1",
+                    "model": "us.anthropic.claude-opus-5-6",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_creation_input_tokens": 20000,
+                        "cache_creation": {"ephemeral_1h_input_tokens": 5000},
+                        "output_tokens": 100,
+                        "cache_read_input_tokens": 0,
+                    },
+                },
+            }
+        )
+    ]
+    wtotals, wok, _, _ = parse_claude_jsonl(wall_killed)
+    assert wok is False
+    expected_cw = (15000 * 5 + 5000 * 8) / 1e6
+    assert wtotals["cache_write_tokens"] == 20000
+    assert wtotals["cache_write_dollars"] == pytest.approx(expected_cw)
+    assert wtotals["dollars"] == pytest.approx((1000 * 4 + 100 * 20) / 1e6 + expected_cw)
 
 
 def test_parse_claude_partial_spend_and_budget_error() -> None:
@@ -271,10 +327,13 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
         "input_tokens": 35000,
         "output_tokens": 2000,
         "cache_read_tokens": 150000,
+        "cache_write_tokens": 5000,
+        "cache_write_dollars": pytest.approx(5000 * 5 / 1e6),
         "dollars": pytest.approx(expected_dollars),
     }
 
     over = [
+        json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-6"}),
         json.dumps(
             {
                 "type": "result",
@@ -293,17 +352,72 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
     totals2, ok2, model2, killed2 = parse_claude_jsonl(over)
     assert ok2 is False
     assert killed2 == "dollars"
-    assert model2 is None
+    assert model2 == "claude-opus-5-6"
     assert totals2 == {
         "input_tokens": 100,
         "output_tokens": 25,
         "cache_read_tokens": 300,
+        "cache_write_tokens": 20,
+        "cache_write_dollars": pytest.approx(20 * 5 / 1e6),
         "dollars": pytest.approx(0.12),
     }
 
 
+def test_parse_claude_unknown_model_raises() -> None:
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "total_cost_usd": 0.05,
+                        "modelUsage": {
+                            "claude-unknown-9": {
+                                "inputTokens": 100,
+                                "cacheCreationInputTokens": 20,
+                                "outputTokens": 10,
+                                "cacheReadInputTokens": 0,
+                            }
+                        },
+                    }
+                )
+            ]
+        )
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "error_max_budget_usd",
+                        "is_error": False,
+                        "total_cost_usd": 0.12,
+                        "usage": {"input_tokens": 80, "cache_creation_input_tokens": 20},
+                    }
+                )
+            ]
+        )
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "id": "m1",
+                            "model": "claude-unknown-9",
+                            "usage": {"input_tokens": 100, "output_tokens": 10},
+                        },
+                    }
+                )
+            ]
+        )
+
+
 def test_run_pi_live_dollar_kill_model_pin_and_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -334,7 +448,7 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
         "claude-opus-5-6",
         str(profile),
         max_dollars=0.05,
-        extra=["--offline"],
+        extra=[],
     )
     assert res["ok"] is False
     assert res["killed"] == "dollars"
@@ -343,6 +457,9 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
     assert res["input_tokens"] == 30
     assert res["seconds"] < 5.0
     assert (src_agent / "auth.json").read_text() == '{"k":"v"}'
+    stream_lines = capsys.readouterr().out.splitlines()
+    assert len(stream_lines) == 2
+    assert json.loads(stream_lines[0])["type"] == "message_end"
 
 
 def test_run_claude_wall_kill_records_measured_spend(
@@ -369,7 +486,7 @@ def test_run_claude_wall_kill_records_measured_spend(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_cfg"))
     root = str(Path(__file__).resolve().parent.parent.parent)
     env = os.environ | {
-        "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), root)))
+        "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), root))),
     }
     proc = subprocess.Popen(
         [
@@ -400,10 +517,15 @@ def test_run_claude_wall_kill_records_measured_spend(
     os.killpg(proc.pid, signal.SIGTERM)
     out, _ = proc.communicate(timeout=10)
     assert proc.returncode == 0
-    res = json.loads(out.strip().splitlines()[-1])
+    out_lines = out.strip().splitlines()
+    stream_events = [json.loads(s) for s in out_lines[:-1]]
+    assert [e["type"] for e in stream_events] == ["system", "assistant"]
+    res = json.loads(out_lines[-1])
     assert res["ok"] is False
     assert res["killed"] == "wall"
     assert res["model"] == "claude-opus-5-6"
+    assert res["cache_write_tokens"] == 10000
+    assert res["cache_write_dollars"] == pytest.approx(10000 * 5 / 1e6)
     assert res["dollars"] == pytest.approx((50000 * 4 + 10000 * 5 + 2000 * 20 + 100000 * 0.2) / 1e6)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidfile.read_text()), 0)
