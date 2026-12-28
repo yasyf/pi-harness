@@ -670,3 +670,83 @@ def test_run_suite_alternates_arm_order_per_task_and_repeat(tmp_path: Path) -> N
         ("t2", "a"),
         ("t2", "b"),
     ]
+
+
+def test_run_trial_preserves_extra_arm_fields_without_overwriting_builtins(tmp_path: Path) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
+    run_dir = (tmp_path / "run").resolve()
+    py = shlex.quote(sys.executable)
+    payload = {
+        "ok": True,
+        "dollars": 0.01,
+        "model": "m-wrap",
+        "driver": "custom",
+        "host": "remote",
+        "effort": "high",
+        "turns": 4,
+        "wakes": 2,
+        "arm": "spoof-arm",
+        "command": "spoof-cmd",
+        "arm_command": "spoof-arm-cmd",
+        "task": "spoof-task",
+        "trial": 99,
+        "seconds": 999.0,
+        "api_seconds": 999.0,
+        "stderr": "spoof-stderr",
+        "stream_path": "/spoof/stream",
+        "stderr_path": "/spoof/stderr",
+        "check_rc": 0,
+        "check_timed_out": True,
+        "check_output": "spoof-check",
+    }
+    arm_script = tmp_path / "wrap.py"
+    arm_script.write_text(
+        f"import json, sys\nprint('real-err', file=sys.stderr)\nprint(json.dumps({payload!r}))\n"
+    )
+    tpl = f"{py} {shlex.quote(str(arm_script))}"
+    task = {
+        "id": "t1",
+        "repo": str(repo),
+        "ref": sha,
+        "prompt": "p",
+        "check": "echo check-fail; exit 1",
+    }
+    rec = run_trial("wrap", tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir)
+    assert rec["driver"] == "custom"
+    assert rec["host"] == "remote"
+    assert rec["effort"] == "high"
+    assert rec["turns"] == 4
+    assert rec["wakes"] == 2
+    assert rec["model"] == "m-wrap"
+    assert rec["arm"] == "wrap"
+    assert rec["command"] == tpl
+    assert rec["arm_command"] == tpl
+    assert rec["task"] == "t1"
+    assert rec["trial"] == 0
+    assert rec["ok"] is False
+    assert rec["seconds"] < 10.0
+    assert rec["api_seconds"] is None
+    assert "real-err" in rec["stderr"]
+    assert Path(rec["stream_path"]).is_relative_to(run_dir)
+    assert Path(rec["stderr_path"]).is_relative_to(run_dir)
+    assert rec["check_rc"] == 1
+    assert rec["check_timed_out"] is False
+    assert "check-fail" in rec["check_output"]
+
+    over_script = tmp_path / "over.py"
+    over_script.write_text(
+        "import json\nprint(json.dumps({'ok': True, 'dollars': 0.5, 'killed': None, 'turns': 7}))\n"
+    )
+    over_tpl = f"{py} {shlex.quote(str(over_script))}"
+    rec_over = run_trial(
+        "wrap",
+        over_tpl,
+        task | {"check": "true"},
+        1,
+        max_dollars=0.1,
+        max_seconds=10.0,
+        run_dir=run_dir,
+    )
+    assert rec_over["killed"] == "dollars"
+    assert rec_over["ok"] is False
+    assert rec_over["turns"] == 7

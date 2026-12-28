@@ -186,7 +186,7 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
             else (None, 0.0, False, "")
         )
         check_output = "\n".join(filter(None, ("\n".join(check_lines), check_err.strip())))
-        return {
+        return result | {
             "arm": arm,
             "command": template,
             "arm_command": cmd_str,
