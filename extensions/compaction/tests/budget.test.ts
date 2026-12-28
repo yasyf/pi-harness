@@ -24,7 +24,7 @@ describe("compaction LOC budget", () => {
       (sum, file) => sum + readFileSync(file, "utf8").trimEnd().split(/\r?\n/).length,
       0,
     );
-    expect(count).toBeLessThanOrEqual(682);
+    expect(count).toBeLessThanOrEqual(675);
     expect(Math.max(0, ...lines.map((line) => line.length))).toBeLessThanOrEqual(100);
   });
 });

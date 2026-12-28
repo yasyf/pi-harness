@@ -60,7 +60,8 @@ export interface DraftItem {
 const ids = Type.Array(Type.String());
 const ForkCommandSchema = Type.Union([
   Type.Object({ op: Type.Literal("outline") }),
-  Type.Object({ op: Type.Union([Type.Literal("clear"), Type.Literal("remove")]), ids }),
+  Type.Object({ op: Type.Literal("clear"), ids }),
+  Type.Object({ op: Type.Literal("remove"), ids }),
   Type.Object({ op: Type.Literal("summarize"), ids, summary: Type.String() }),
   Type.Object({ op: Type.Literal("commit"), summary: Type.String() }),
 ]);
@@ -262,68 +263,60 @@ export function createDraft(
       return item;
     });
   };
-  const draft = {
-    items,
-    clearedIds,
-    used,
-    floor,
-    target,
-    round: 0,
-    committed: undefined as string | undefined,
-    window: () =>
-      items.reduce((n, i) => n + live(i), overhead) +
-      (draft.committed ? textTokens(draft.committed) : 0),
-    report(op: string, before = draft.window()) {
-      const w = draft.window();
-      const largest = items
-        .filter((i) => !i.locked && !i.removed && live(i) > 0)
-        .sort((a, b) => live(b) - live(a))
-        .slice(0, 5)
-        .map(line);
-      const rounds_left = Math.max(0, FORK_MAX_ROUNDS - draft.round);
-      return { op, freed: before - w, window: w, target, to_go: w - target, rounds_left, largest };
-    },
-    exec(cmd: ForkCommand) {
-      if (cmd.op === "outline") {
-        return { ...draft.report("outline"), items: items.filter((i) => !i.removed).map(line) };
-      }
-      const before = draft.window();
-      if (cmd.op === "clear") {
-        for (const item of resolve(cmd.ids, false)) {
-          if (item.summary !== undefined) continue;
-          let next = 0;
-          for (const pe of item.entries) {
-            if (item.kind === "tool" && pe.messages[0]?.role === "assistant") {
-              next += Math.max(1, Math.round(estimateTokens(pe.messages[0]) * scale));
-            } else {
-              clearedIds.add(pe.sourceEntry.id);
-              next += clearedTokens(pe);
-            }
-          }
-          item.tokens = Math.min(item.tokens, next);
-        }
-      } else if (cmd.op === "remove") {
-        resolve(cmd.ids, false).forEach((i) => (i.removed = true));
-      } else if (cmd.op === "summarize") {
-        const text = cmd.summary.trim();
-        if (!text) throw new Error("a summary needs text");
-        const list = resolve(cmd.ids, true);
-        list[0].summary = text;
-        list.slice(1).forEach((i) => (i.removed = true));
-      } else {
-        const text = cmd.summary.trim();
-        if (!text) throw new Error("the window needs a summary");
-        const after = before + textTokens(text);
-        if (after > target) {
-          const over = (after - target).toLocaleString("en-US");
-          throw new Error(`window is ${after.toLocaleString("en-US")} (${over} over target)`);
-        }
-        draft.committed = text;
-      }
-      return draft.report(cmd.op, before);
-    },
+  const state = { round: 0, committed: undefined as string | undefined };
+  const window = () =>
+    items.reduce((n, i) => n + live(i), overhead) +
+    (state.committed ? textTokens(state.committed) : 0);
+  const report = (op: string, before = window()) => {
+    const w = window();
+    const largest = items
+      .filter((i) => !i.locked && !i.removed && live(i) > 0)
+      .sort((a, b) => live(b) - live(a))
+      .slice(0, 5)
+      .map(line);
+    const rounds_left = Math.max(0, FORK_MAX_ROUNDS - state.round);
+    return { op, freed: before - w, window: w, target, to_go: w - target, rounds_left, largest };
   };
-  return draft;
+  const exec = (cmd: ForkCommand) => {
+    if (cmd.op === "outline") {
+      return { ...report("outline"), items: items.filter((i) => !i.removed).map(line) };
+    }
+    const before = window();
+    if (cmd.op === "clear") {
+      for (const item of resolve(cmd.ids, false)) {
+        if (item.summary !== undefined) continue;
+        let next = 0;
+        for (const pe of item.entries) {
+          if (item.kind === "tool" && pe.messages[0]?.role === "assistant") {
+            next += Math.max(1, Math.round(estimateTokens(pe.messages[0]) * scale));
+          } else {
+            clearedIds.add(pe.sourceEntry.id);
+            next += clearedTokens(pe);
+          }
+        }
+        item.tokens = Math.min(item.tokens, next);
+      }
+    } else if (cmd.op === "remove") {
+      resolve(cmd.ids, false).forEach((i) => (i.removed = true));
+    } else if (cmd.op === "summarize") {
+      const text = cmd.summary.trim();
+      if (!text) throw new Error("a summary needs text");
+      const list = resolve(cmd.ids, true);
+      list[0].summary = text;
+      list.slice(1).forEach((i) => (i.removed = true));
+    } else {
+      const text = cmd.summary.trim();
+      if (!text) throw new Error("the window needs a summary");
+      const after = before + textTokens(text);
+      if (after > target) {
+        const over = (after - target).toLocaleString("en-US");
+        throw new Error(`window is ${after.toLocaleString("en-US")} (${over} over target)`);
+      }
+      state.committed = text;
+    }
+    return report(cmd.op, before);
+  };
+  return Object.assign(state, { items, clearedIds, used, floor, target, window, report, exec });
 }
 
 export type Draft = ReturnType<typeof createDraft>;
