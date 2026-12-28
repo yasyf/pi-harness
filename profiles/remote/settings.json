@@ -4,7 +4,7 @@
   "defaultProjectTrust": "never",
   "quietStartup": true,
   "packages": [
-    "git:github.com/yasyf/cc-notes@78d20a3fcad6",
+    "git:github.com/yasyf/cc-notes@9ee480a803b7",
     "git:github.com/yasyf/cc-context@772015ec067a",
     "git:github.com/yasyf/cc-unichat@e305411d435e",
     {
