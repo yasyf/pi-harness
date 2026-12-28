@@ -1,0 +1,349 @@
+from pathlib import Path
+
+import pytest
+
+from eval.report import count_loc, flip_rate, format_report, pass_pow_k, summarize
+
+
+def test_pass_pow_k() -> None:
+    outcomes = {"a": [True, True, True], "b": [True, False, True], "c": [False, False, False]}
+    assert pass_pow_k(outcomes, 1) == pytest.approx(5 / 9)
+    assert pass_pow_k(outcomes, 2) == pytest.approx(4 / 9)
+    assert pass_pow_k(outcomes, 3) == pytest.approx(1 / 3)
+    assert pass_pow_k(outcomes, 4) is None
+    assert pass_pow_k({"a": [True, True], "b": [True]}, 2) == pytest.approx(1.0)
+    assert pass_pow_k({"a": [True], "b": []}, 1) == pytest.approx(1.0)
+    assert pass_pow_k({}, 2) is None
+
+
+def test_flip_rate() -> None:
+    assert flip_rate([{"t1": True, "t2": False}], [{"t1": True, "t2": True}]) == pytest.approx(0.5)
+    assert flip_rate([{"t1": True}], [{"t2": False}]) is None
+    runs = [{"t1": True, "t2": True}, {"t1": True, "t2": False}, {"t1": False, "t2": False}]
+    assert flip_rate(runs[:1]) is None
+    assert flip_rate(runs) == pytest.approx(2 / 3)
+    base = [{"t1": True, "t2": True}, {"t1": True, "t2": True}]
+    cand = [{"t1": True, "t2": False}, {"t1": False, "t2": False}]
+    assert flip_rate(cand, base) == pytest.approx(0.75)
+
+
+def test_count_loc(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\ny = 2\nz = 3\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.ts").write_text("export const a = 1\nexport const b = 2\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("a\n" * 10)
+    (tmp_path / "test_root.py").write_text("a\n" * 10)
+    (tmp_path / "x_test.go").write_text("a\n" * 10)
+    (tmp_path / "x.test.ts").write_text("a\n" * 10)
+    (tmp_path / "README.md").write_text("a\n" * 10)
+    assert count_loc(tmp_path) == 5
+    assert count_loc(tmp_path / "a.py") == 3
+
+
+def test_summarize_and_format(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
+    suite = {
+        "k": 2,
+        "arms": {"base": "python -m eval.arms pi", "cand": "python -m eval.arms claude"},
+        "tasks": ["t1", "t2"],
+        "spent_dollars": 0.36,
+        "elapsed_seconds": 12.5,
+        "stopped": None,
+        "trials": [
+            {
+                "arm": "base",
+                "command": "python -m eval.arms pi",
+                "model": "m-shared",
+                "task": "t1",
+                "trial": 0,
+                "ok": True,
+                "seconds": 2.0,
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "cache_read_tokens": 50,
+                "dollars": 0.02,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "python -m eval.arms pi",
+                "model": "m-shared",
+                "task": "t2",
+                "trial": 0,
+                "ok": False,
+                "seconds": 4.0,
+                "input_tokens": 200,
+                "output_tokens": 40,
+                "cache_read_tokens": 100,
+                "dollars": 0.04,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "python -m eval.arms pi",
+                "model": "m-shared",
+                "task": "t1",
+                "trial": 1,
+                "ok": True,
+                "seconds": 6.0,
+                "input_tokens": 300,
+                "output_tokens": 60,
+                "cache_read_tokens": 150,
+                "dollars": 0.06,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "python -m eval.arms pi",
+                "model": "m-shared",
+                "task": "t2",
+                "trial": 1,
+                "ok": True,
+                "seconds": 8.0,
+                "input_tokens": 400,
+                "output_tokens": 80,
+                "cache_read_tokens": 200,
+                "dollars": 0.08,
+                "killed": None,
+            },
+            {
+                "arm": "cand",
+                "command": "python -m eval.arms claude",
+                "model": "m-shared",
+                "task": "t1",
+                "trial": 0,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 80,
+                "output_tokens": 10,
+                "cache_read_tokens": 40,
+                "dollars": 0.01,
+                "killed": None,
+            },
+            {
+                "arm": "cand",
+                "command": "python -m eval.arms claude",
+                "model": "m-shared",
+                "task": "t2",
+                "trial": 0,
+                "ok": False,
+                "seconds": 3.0,
+                "input_tokens": 120,
+                "output_tokens": 30,
+                "cache_read_tokens": 60,
+                "dollars": 0.03,
+                "killed": "wall",
+            },
+            {
+                "arm": "cand",
+                "command": "python -m eval.arms claude",
+                "model": "m-shared",
+                "task": "t1",
+                "trial": 1,
+                "ok": True,
+                "seconds": 5.0,
+                "input_tokens": 160,
+                "output_tokens": 50,
+                "cache_read_tokens": 80,
+                "dollars": 0.05,
+                "killed": None,
+            },
+            {
+                "arm": "cand",
+                "command": "python -m eval.arms claude",
+                "model": "m-shared",
+                "task": "t2",
+                "trial": 1,
+                "ok": True,
+                "seconds": 7.0,
+                "input_tokens": 200,
+                "output_tokens": 70,
+                "cache_read_tokens": 100,
+                "dollars": 0.07,
+                "killed": None,
+            },
+        ],
+    }
+    summary = summarize(suite, pkg)
+    assert summary["loc"] == 4
+    base_row, cand_row = summary["arms"]
+    assert base_row["command"] == "python -m eval.arms pi"
+    assert base_row["model"] == "m-shared"
+    assert base_row["incomplete_tasks"] == []
+    assert base_row["pass_1"] == pytest.approx(0.75)
+    assert base_row["pass_k"] == pytest.approx(0.5)
+    assert base_row["killed"] == 0
+    assert base_row["not_run"] == 0
+    assert base_row["flip_rate"] is None
+    assert base_row["rerun_flip_rate"] == pytest.approx(0.5)
+    assert base_row["median_seconds"] == pytest.approx(5.0)
+    assert base_row["median_input_tokens"] == pytest.approx(250.0)
+    assert cand_row["graded"] == 3
+    assert cand_row["killed"] == 1
+    assert cand_row["not_run"] == 0
+    assert cand_row["pass_1"] == pytest.approx(1.0)
+    assert cand_row["pass_k"] == pytest.approx(1.0)
+    assert cand_row["incomplete_tasks"] == ["t2"]
+    assert cand_row["flip_rate"] == pytest.approx(0.125)
+    assert cand_row["rerun_flip_rate"] == pytest.approx(0.0)
+    assert cand_row["total_dollars"] == pytest.approx(0.16)
+    text = format_report(summary)
+    assert "| arm | model | pass^1 | pass^2 | killed | not_run | flip | rerun |" in text
+    assert "| base | m-shared | 75.0% | 50.0% | 0 | 0 | - | 50.0% |" in text
+    assert "| cand | m-shared | 100.0% | 100.0% | 1 | 0 | 12.5% | 0.0% |" in text
+    assert f"loc({pkg})=4" in text
+    assert "arm base (m-shared): python -m eval.arms pi" in text
+    assert "arm cand (m-shared): python -m eval.arms claude" in text
+    assert "incomplete cand (<2 graded): t2" in text
+
+
+def test_killed_and_not_run_never_counted_as_failures() -> None:
+    suite = {
+        "k": 2,
+        "arms": {"base": "cmd-a", "all_killed": "cmd-b"},
+        "tasks": ["alpha", "beta", "gamma"],
+        "spent_dollars": 0.15,
+        "elapsed_seconds": 3.0,
+        "stopped": "suite_dollars",
+        "trials": [
+            {
+                "arm": "base",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "alpha",
+                "trial": 0,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.02,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "alpha",
+                "trial": 1,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.02,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "beta",
+                "trial": 0,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.01,
+                "killed": None,
+            },
+            {
+                "arm": "base",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "beta",
+                "trial": 1,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.05,
+                "killed": "dollars",
+            },
+            {
+                "arm": "all_killed",
+                "command": "cmd-b",
+                "model": "m1",
+                "task": "alpha",
+                "trial": 0,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.05,
+                "killed": "wall",
+            },
+        ],
+    }
+    summary = summarize(suite)
+    base_row, killed_row = summary["arms"]
+    assert base_row["graded"] == 3
+    assert base_row["killed"] == 1
+    assert base_row["not_run"] == 2
+    assert base_row["pass_1"] == pytest.approx(1.0)
+    assert base_row["pass_k"] == pytest.approx(1.0)
+    assert base_row["incomplete_tasks"] == ["beta", "gamma"]
+    assert killed_row["graded"] == 0
+    assert killed_row["killed"] == 1
+    assert killed_row["not_run"] == 5
+    assert killed_row["pass_1"] is None
+    assert killed_row["pass_k"] is None
+    text = format_report(summary)
+    assert "| base | m1 | 100.0% | 100.0% | 1 | 2 |" in text
+    assert "| all_killed | m1 | - | - | 1 | 5 |" in text
+    assert "incomplete base (<2 graded): beta, gamma" in text
+
+
+def test_format_report_k1_omits_duplicate_pass1_column() -> None:
+    suite = {
+        "k": 1,
+        "arms": {"pi": "cmd-a", "claude": "cmd-b"},
+        "tasks": ["t1"],
+        "spent_dollars": 0.1,
+        "elapsed_seconds": 2.0,
+        "stopped": None,
+        "trials": [
+            {
+                "arm": "pi",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "t1",
+                "trial": 0,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.04,
+                "killed": None,
+            },
+            {
+                "arm": "claude",
+                "command": "cmd-b",
+                "model": "m1",
+                "task": "t1",
+                "trial": 0,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.06,
+                "killed": None,
+            },
+        ],
+    }
+    text = format_report(summarize(suite))
+    table_lines = [line for line in text.splitlines() if line.startswith("|")]
+    assert len(table_lines) == 4
+    assert table_lines[0].startswith("| arm | model | pass^1 | killed | not_run |")
+    assert table_lines[0].count("pass^1") == 1
+    assert len({line.count("|") for line in table_lines}) == 1
+    assert "| pi | m1 | 100.0% | 0 | 0 | - | - |" in table_lines[2]
+    assert "| claude | m1 | 0.0% | 0 | 0 | 100.0% | - |" in table_lines[3]
