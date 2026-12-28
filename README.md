@@ -17,7 +17,7 @@ This registers the `ask` extension from `extensions/ask.ts`.
 Profiles are plain pi `settings.json` files with no loader code:
 
 - `profiles/remote/settings.json`: headless and remote worker runs. Loads the CLI tool skills (`cc-notes`, `cc-context`, `cc-unichat`, `cc-ui`), `captain-hook` with guard packs and without authoring skills, and `pi-harness` (`ask`). Excludes TUI packages and subagents.
-- `profiles/local/settings.json`: interactive local runs. Adds `cc-inbox` (TUI and wake), `cc-present` skills, `cc-slack`'s `slack` skill, and the pinned third-party packages (`pi-web-access`, `@tintinweb/pi-subagents`, `@narumitw/pi-statusline`, `pi-notify`, `@tmustier/pi-usage-extension`).
+- `profiles/local/settings.json`: interactive local runs. Adds `cc-inbox`'s pi package, `cc-present` skills, `cc-slack`'s `slack` skill, and the pinned third-party packages (`pi-web-access`, `@tintinweb/pi-subagents`, `@narumitw/pi-statusline`, `pi-notify`, `@tmustier/pi-usage-extension`).
 - `profiles/orchestrator/settings.json`: coordinator runs. Starts from `local` and expands only when evals justify additional packages.
 
 ### Using a profile locally
