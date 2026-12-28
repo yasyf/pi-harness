@@ -97,14 +97,18 @@ def format_report(summary):
     def pct(v):
         return "-" if v is None else f"{v * 100:.1f}%"
 
+    pk_hdr = "" if k == 1 else f" pass^{k} |"
+    pk_sep = "" if k == 1 else " --- |"
     lines = [
-        f"| arm | model | pass^1 | pass^{k} | killed | not_run | flip | rerun | med_s | med_in | med_out | med_cache | med_$ | total_$ |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| arm | model | pass^1 |{pk_hdr} killed | not_run | flip | rerun"
+        " | med_s | med_in | med_out | med_cache | med_$ | total_$ |",
+        f"| --- | --- | --- |{pk_sep} --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in summary["arms"]:
+        pk_val = "" if k == 1 else f" {pct(r['pass_k'])} |"
         lines.append(
-            f"| {r['arm']} | {r['model'] or '-'} | {pct(r['pass_1'])} | {pct(r['pass_k'])}"
-            f" | {r['killed']} | {r['not_run']} | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])}"
+            f"| {r['arm']} | {r['model'] or '-'} | {pct(r['pass_1'])} |{pk_val}"
+            f" {r['killed']} | {r['not_run']} | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])}"
             f" | {r['median_seconds']:.1f}s | {r['median_input_tokens']:.0f}"
             f" | {r['median_output_tokens']:.0f} | {r['median_cache_read_tokens']:.0f}"
             f" | ${r['median_dollars']:.4f} | ${r['total_dollars']:.4f} |"

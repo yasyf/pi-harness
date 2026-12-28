@@ -298,3 +298,52 @@ def test_killed_and_not_run_never_counted_as_failures() -> None:
     assert "| base | m1 | 100.0% | 100.0% | 1 | 2 |" in text
     assert "| all_killed | m1 | - | - | 1 | 5 |" in text
     assert "incomplete base (<2 graded): beta, gamma" in text
+
+
+def test_format_report_k1_omits_duplicate_pass1_column() -> None:
+    suite = {
+        "k": 1,
+        "arms": {"pi": "cmd-a", "claude": "cmd-b"},
+        "tasks": ["t1"],
+        "spent_dollars": 0.1,
+        "elapsed_seconds": 2.0,
+        "stopped": None,
+        "trials": [
+            {
+                "arm": "pi",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "t1",
+                "trial": 0,
+                "ok": True,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.04,
+                "killed": None,
+            },
+            {
+                "arm": "claude",
+                "command": "cmd-b",
+                "model": "m1",
+                "task": "t1",
+                "trial": 0,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.06,
+                "killed": None,
+            },
+        ],
+    }
+    text = format_report(summarize(suite))
+    table_lines = [line for line in text.splitlines() if line.startswith("|")]
+    assert len(table_lines) == 4
+    assert table_lines[0].startswith("| arm | model | pass^1 | killed | not_run |")
+    assert table_lines[0].count("pass^1") == 1
+    assert len({line.count("|") for line in table_lines}) == 1
+    assert "| pi | m1 | 100.0% | 0 | 0 | - | - |" in table_lines[2]
+    assert "| claude | m1 | 0.0% | 0 | 0 | 100.0% | - |" in table_lines[3]

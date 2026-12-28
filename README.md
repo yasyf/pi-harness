@@ -23,25 +23,25 @@ Built-in arms (`python3 -m eval.arms pi|claude`):
 
 - Both require an explicit `--model` (or `EVAL_MODEL`) so compared arms pin the same model and record it per trial.
 - `pi` runs in a fresh `--agent-dir` with only `settings.json` (from `--profile`, or `{}`) and `auth.json`.
-- `claude` runs in a fresh `CLAUDE_CONFIG_DIR` with `--setting-sources project`, dropping user config (`~/.claude`, user hooks, user plugins, user MCPs) while keeping repo `CLAUDE.md` and `AGENTS.md`.
+- `claude` runs in a fresh `CLAUDE_CONFIG_DIR` with `--setting-sources project` and the trial workspace marked trusted in `.claude.json`, dropping user config (`~/.claude`, user hooks, user plugins, user MCPs) while applying repo `.claude/settings.json`, `CLAUDE.md`, and `AGENTS.md`.
 
 ### Budgets and reporting
 
-Set `--run-dollars` to about 5x the median trial cost (for example `1.75`) so cap kills stay rare:
+Set `--run-dollars` to about 5x the median trial cost (for example `5`) so cap kills stay rare:
 
-- A trial stopped by `--run-dollars` or `--run-seconds` is reported under `killed`, never as a failure, and records the spend measured up to the kill.
-- A trial that would start with less than `--run-dollars` left in `--suite-dollars` (or no `--suite-seconds` left) does not run and is reported under `not_run`.
+- A trial stopped by `--run-dollars` or `--run-seconds` is reported under `killed`, never as a failure, and records the spend measured up to the kill (if a wall-killed `claude` trial emits no final `result` event, spend uses the built-in rate table: estimated, wall-killed trials only).
+- A trial that would start with less than `--run-dollars` left in `--suite-dollars` or less than `--run-seconds` left in `--suite-seconds` does not run and is reported under `not_run`.
 
 ```sh
 python3 -m eval \
   --tasks tasks.json \
   --arm "pi-default=python3 -m eval.arms pi --model claude-opus-5-6" \
   --arm "claude=python3 -m eval.arms claude --model claude-opus-5-6" \
-  -k 3 \
-  --run-dollars 1.75 \
-  --run-seconds 600 \
-  --suite-dollars 20 \
-  --suite-seconds 3600 \
+  -k 2 \
+  --run-dollars 5 \
+  --run-seconds 1200 \
+  --suite-dollars 40 \
+  --suite-seconds 14400 \
   --loc-path eval \
   --out report.json
 ```

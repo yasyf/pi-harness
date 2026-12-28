@@ -248,7 +248,7 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     fake_claude.chmod(0o755)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_claude"))
     cl_tpl = f"{shlex.quote(sys.executable)} -m eval.arms claude --model claude-opus-5-6"
-    rec_cl = run_trial("claude", cl_tpl, task, 0, max_dollars=1.75, max_seconds=1.0)
+    rec_cl = run_trial("claude", cl_tpl, task, 0, max_dollars=5.0, max_seconds=1.0)
     assert rec_cl["ok"] is False
     assert rec_cl["killed"] == "wall"
     assert rec_cl["model"] == "claude-opus-5-6"
@@ -285,6 +285,12 @@ def test_dollar_budget_kill_mid_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert rec["seconds"] < 5.0
     _assert_dead(int(pidfile.read_text()))
 
+    overshoot = f'{shlex.quote(sys.executable)} -c "import json; print(json.dumps(dict(ok=True, dollars=0.06)))"'
+    rec_over = run_trial("custom", overshoot, task, 0, max_dollars=0.05, max_seconds=10.0)
+    assert rec_over["ok"] is False
+    assert rec_over["killed"] == "dollars"
+    assert rec_over["check_rc"] is None
+
 
 def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path) -> None:
     repo, sha, _ = _make_repo(tmp_path)
@@ -310,16 +316,19 @@ def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path
     assert len(suite["not_run"]) == 10
     assert suite["spent_dollars"] == pytest.approx(0.08)
 
-    slow_tpl = f'{py} -c "import json, time; time.sleep(0.4); print(json.dumps(dict(ok=True, dollars=0.01)))"'
+    slow_tpl = f'{py} -c "import json, time; time.sleep(0.8); print(json.dumps(dict(ok=True, dollars=0.01)))"'
     suite_w = run_suite(
         tasks,
         {"a": slow_tpl},
         k=2,
         run_dollars=0.05,
-        run_seconds=5.0,
+        run_seconds=3.0,
         suite_dollars=10.0,
-        suite_seconds=0.5,
+        suite_seconds=3.6,
     )
     assert suite_w["stopped"] == "suite_seconds"
-    assert len(suite_w["trials"]) < 6
-    assert len(suite_w["trials"]) + len(suite_w["not_run"]) == 6
+    assert len(suite_w["trials"]) == 1
+    assert suite_w["trials"][0]["ok"] is True
+    assert suite_w["trials"][0]["killed"] is None
+    assert len(suite_w["not_run"]) == 5
+    assert suite_w["elapsed_seconds"] < 3.6

@@ -30,7 +30,6 @@ def _kill_tagged(pgid, tag, sig):
             if (pg := os.getpgid(pid)) != my_pgid:
                 os.killpg(pg, sig)
             os.kill(pid, sig)
-    return bool(pids)
 
 
 def exec_stream(
@@ -97,9 +96,7 @@ def exec_stream(
                 read_until(end, False)
                 with suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=max(0.0, end - time.monotonic()))
-            for _ in range(5):
-                if not _kill_tagged(proc.pid, tag, signal.SIGKILL):
-                    break
+            _kill_tagged(proc.pid, tag, signal.SIGKILL)
             proc.wait()
             proc.stdout.close()
             proc.stderr.close()
@@ -175,11 +172,11 @@ def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_sec
     schedule = [(i, t, a, p) for i in range(k) for t in tasks for a, p in arms.items()]
     for idx, (i, task, arm, tpl) in enumerate(schedule):
         rem_d, rem_s = suite_dollars - spent, suite_seconds - (time.monotonic() - start)
-        if round(rem_d, 6) < run_dollars or rem_s <= 0:
+        if round(rem_d, 6) < run_dollars or rem_s < run_seconds:
             stopped = "suite_dollars" if round(rem_d, 6) < run_dollars else "suite_seconds"
             not_run = [{"arm": a, "task": t["id"], "trial": j} for j, t, a, _ in schedule[idx:]]
             break
-        rec = run_trial(arm, tpl, task, i, run_dollars, min(run_seconds, rem_s))
+        rec = run_trial(arm, tpl, task, i, run_dollars, run_seconds)
         spent += rec["dollars"]
         trials.append(rec)
     return {

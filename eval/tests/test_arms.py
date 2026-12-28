@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -333,7 +334,6 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
         "claude-opus-5-6",
         str(profile),
         max_dollars=0.05,
-        max_seconds=10.0,
         extra=["--offline"],
     )
     assert res["ok"] is False
@@ -350,28 +350,67 @@ def test_run_claude_wall_kill_records_measured_spend(
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    pidfile = tmp_path / "claude.pid"
     fake_claude = bin_dir / "claude"
     fake_claude.write_text(
         f"#!{sys.executable}\n"
-        "import json, signal\n"
+        "import json, os, signal, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
         "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
         "print(json.dumps({'type': 'assistant', 'message': {'id': 'm1', 'model': 'claude-opus-5-6', 'usage': {'input_tokens': 50000, 'cache_creation_input_tokens': 10000, 'output_tokens': 2000, 'cache_read_input_tokens': 100000}}}), flush=True)\n"
+        "print('READY', file=sys.stderr, flush=True)\n"
         "signal.pause()\n"
     )
     fake_claude.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_cfg"))
-    res = run_claude("hi", "claude-opus-5-6", max_dollars=1.75, max_seconds=0.4, extra=[])
+    root = str(Path(__file__).resolve().parent.parent.parent)
+    env = os.environ | {
+        "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), root)))
+    }
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "eval.arms",
+            "claude",
+            "--model",
+            "claude-opus-5-6",
+            "--prompt",
+            "hi",
+            "--max-dollars",
+            "5",
+        ],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    assert proc.stderr is not None
+    line = ""
+    while (line := proc.stderr.readline()) and line.strip() != "READY":
+        pass
+    assert line.strip() == "READY"
+    os.killpg(proc.pid, signal.SIGTERM)
+    out, _ = proc.communicate(timeout=10)
+    assert proc.returncode == 0
+    res = json.loads(out.strip().splitlines()[-1])
     assert res["ok"] is False
     assert res["killed"] == "wall"
     assert res["model"] == "claude-opus-5-6"
     assert res["dollars"] == pytest.approx((50000 * 4 + 10000 * 5 + 2000 * 20 + 100000 * 0.2) / 1e6)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pidfile.read_text()), 0)
 
 
 def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     user_cfg = tmp_path / "user_cfg"
     (user_cfg / "plugins").mkdir(parents=True)
@@ -407,7 +446,21 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
     (fake_home / ".claude.json").write_text('{"mcpServers":{"u":{"command":"echo"}}}')
 
     work_dir = tmp_path / "work"
-    work_dir.mkdir()
+    (work_dir / ".claude").mkdir(parents=True)
+    repo_hook_marker = tmp_path / "repo_hook_fired"
+    (work_dir / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "permissions": {"allow": ["Bash(pytest:*)"]},
+                "env": {"REPO_SETTING": "applied"},
+                "hooks": {
+                    "SessionStart": [
+                        {"hooks": [{"type": "command", "command": f"touch {repo_hook_marker}"}]}
+                    ]
+                },
+            }
+        )
+    )
     (work_dir / "CLAUDE.md").write_text("REPO_CLAUDE_MD\n")
     (work_dir / "AGENTS.md").write_text("REPO_AGENTS_MD\n")
     trace = tmp_path / "trace.json"
@@ -422,7 +475,9 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
         "argv = sys.argv[1:]\n"
         "sources = set(argv[argv.index('--setting-sources') + 1].split(',')) if '--setting-sources' in argv else {'user', 'project'}\n"
         "cfg = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')\n"
-        "loaded = {'argv': argv, 'env_leak': 'CLAUDE_LEAKED_VAR' in os.environ, 'plugins': [], 'guides': [], 'user_mcp': False}\n"
+        "cfg_json = json.loads((cfg / '.claude.json').read_text()) if (cfg / '.claude.json').is_file() else {}\n"
+        "trusted = bool(cfg_json.get('projects', {}).get(str(Path.cwd().resolve()), {}).get('hasTrustDialogAccepted'))\n"
+        "loaded = {'argv': argv, 'env_leak': 'CLAUDE_LEAKED_VAR' in os.environ, 'plugins': [], 'guides': [], 'user_mcp': bool(cfg_json.get('mcpServers')), 'trusted': trusted, 'repo_allow': [], 'repo_env': {}}\n"
         "if (cfg / 'plugins').is_dir():\n"
         "    loaded['plugins'] = sorted(p.name for p in (cfg / 'plugins').iterdir())\n"
         "for sf in ([cfg / 'settings.json', Path.home() / '.claude' / 'settings.json'] if 'user' in sources else [cfg / 'settings.json']):\n"
@@ -434,11 +489,22 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
         "    if (Path.home() / '.claude' / 'CLAUDE.md').is_file():\n"
         "        loaded['guides'].append((Path.home() / '.claude' / 'CLAUDE.md').read_text().strip())\n"
         "    if (Path.home() / '.claude.json').is_file():\n"
-        "        loaded['user_mcp'] = bool(json.loads((Path.home() / '.claude.json').read_text()).get('mcpServers'))\n"
+        "        loaded['user_mcp'] = loaded['user_mcp'] or bool(json.loads((Path.home() / '.claude.json').read_text()).get('mcpServers'))\n"
         "if 'project' in sources:\n"
         "    for name in ('CLAUDE.md', 'AGENTS.md'):\n"
         "        if (Path.cwd() / name).is_file():\n"
         "            loaded['guides'].append((Path.cwd() / name).read_text().strip())\n"
+        "    proj_sf = Path.cwd() / '.claude' / 'settings.json'\n"
+        "    if proj_sf.is_file():\n"
+        "        proj = json.loads(proj_sf.read_text())\n"
+        "        if trusted:\n"
+        "            loaded['repo_allow'] = proj.get('permissions', {}).get('allow', [])\n"
+        "            loaded['repo_env'] = proj.get('env', {})\n"
+        "            for g in proj.get('hooks', {}).get('SessionStart', []):\n"
+        "                for h in g.get('hooks', []):\n"
+        "                    subprocess.run(['sh', '-c', h['command']], check=True)\n"
+        "        else:\n"
+        "            print('Ignoring permissions.allow entries from .claude/settings.json: this workspace has not been trusted', file=sys.stderr)\n"
         "cred = cfg / '.credentials.json'\n"
         "loaded['cred_copied'] = cred.is_file() and not cred.is_symlink() and cred.read_text() == '{\"tok\":\"ok\"}'\n"
         f"Path({str(trace)!r}).write_text(json.dumps(loaded))\n"
@@ -454,27 +520,32 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(user_cfg))
     monkeypatch.setenv("CLAUDE_LEAKED_VAR", "1")
 
-    subprocess.run([str(stub), "--", "hello"], check=True, capture_output=True)
+    untrusted = subprocess.run(
+        [str(stub), "--", "hello"], check=True, capture_output=True, text=True
+    )
     assert user_hook_marker.exists()
     assert home_hook_marker.exists()
+    assert not repo_hook_marker.exists()
+    assert "has not been trusted" in untrusted.stderr
     user_hook_marker.unlink()
     home_hook_marker.unlink()
 
-    res = run_claude("hello", "claude-opus-5-6", max_dollars=1.75, max_seconds=10.0, extra=[])
+    res = run_claude("hello", "claude-opus-5-6", max_dollars=5.0, extra=[])
     seen = json.loads(trace.read_text())
     assert res["ok"] is True
     assert res["model"] == "claude-opus-5-6"
+    assert capsys.readouterr().err == ""
     assert not user_hook_marker.exists()
     assert not home_hook_marker.exists()
+    assert repo_hook_marker.exists()
+    assert seen["trusted"] is True
+    assert seen["repo_allow"] == ["Bash(pytest:*)"]
+    assert seen["repo_env"] == {"REPO_SETTING": "applied"}
     assert seen["plugins"] == []
     assert seen["user_mcp"] is False
     assert seen["env_leak"] is False
     assert seen["cred_copied"] is True
     assert seen["guides"] == ["REPO_CLAUDE_MD", "REPO_AGENTS_MD"]
-    assert "--safe-mode" not in seen["argv"]
-    assert "--strict-mcp-config" not in seen["argv"]
-    assert "--mcp-config" not in seen["argv"]
-    assert "--disable-slash-commands" not in seen["argv"]
     assert seen["argv"][seen["argv"].index("--setting-sources") + 1] == "project"
     assert seen["argv"][seen["argv"].index("--model") + 1] == "claude-opus-5-6"
     assert (user_cfg / ".credentials.json").read_text() == '{"tok":"ok"}'

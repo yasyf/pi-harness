@@ -16,7 +16,7 @@ CLAUDE_FLAGS = (
     "-p --output-format stream-json --verbose --no-session-persistence"
     " --permission-mode bypassPermissions --setting-sources project"
 ).split()
-RATES = {
+ESTIMATED_WALL_KILL_RATES = {
     "claude-fable-5-2": (8, 10, 40, 0.2),
     "claude-fable-5-1": (10, 12.5, 50, 0.25),
     "claude-fable": (10, 12.5, 50, 1),
@@ -30,16 +30,14 @@ RATES = {
 }
 
 
-def _exec_arm(cmd, max_seconds, on_line, **kw):
+def _exec_arm(cmd, on_line, **kw):
     def on_term(*_):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(143)
 
     start, prev = time.monotonic(), signal.signal(signal.SIGTERM, on_term)
     try:
-        rc, elapsed, timed_out, _ = exec_stream(
-            cmd, max_seconds, on_line, on_err=sys.stderr.write, **kw
-        )
+        rc, elapsed, timed_out, _ = exec_stream(cmd, None, on_line, on_err=sys.stderr.write, **kw)
         return rc, elapsed, timed_out
     except SystemExit:
         return -signal.SIGTERM, time.monotonic() - start, True
@@ -75,8 +73,10 @@ def parse_pi_jsonl(lines):
 
 
 def _price(model, u):
-    rate = next((r for p, r in RATES.items() if model and model.startswith(p)), None)
-    return 0.0 if rate is None else sum(int(u.get(k, 0)) * c for k, c in zip(SNAKE, rate)) / 1e6
+    for prefix, rate in ESTIMATED_WALL_KILL_RATES.items():
+        if model and model.startswith(prefix):
+            return sum(int(u.get(k, 0)) * c for k, c in zip(SNAKE, rate)) / 1e6
+    return 0.0
 
 
 def parse_claude_jsonl(lines):
@@ -113,15 +113,12 @@ def parse_claude_jsonl(lines):
     return totals, ok, model, killed
 
 
-def _finish(ok, elapsed, totals, max_dollars, model, killed=None):
-    dollars = float(totals["dollars"])
-    if killed is None and max_dollars is not None and dollars > max_dollars:
-        killed = "dollars"
+def _finish(ok, elapsed, totals, model, killed=None):
     out = {
         "ok": ok and killed is None,
         "seconds": round(elapsed, 3),
         **{k: int(totals[k]) for k in ("input_tokens", "output_tokens", "cache_read_tokens")},
-        "dollars": round(dollars, 6),
+        "dollars": round(float(totals["dollars"]), 6),
         "model": model,
     }
     return out | ({"killed": killed} if killed else {})
@@ -133,52 +130,49 @@ def _copy_secret(src, dst):
         os.chmod(dst, 0o600)
 
 
-def run_pi(prompt, model, profile, max_dollars, max_seconds, extra):
+def run_pi(prompt, model, profile, max_dollars, extra):
     with tempfile.TemporaryDirectory(prefix="eval-pi-") as tmp:
         p = Path(profile) if profile else None
         raw = (p / "settings.json" if p.is_dir() else p).read_bytes() if p else b"{}"
         (Path(tmp) / "settings.json").write_bytes(raw)
         src = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
         _copy_secret(src / "auth.json", Path(tmp) / "auth.json")
-        lines, dollars = [], 0.0
+        lines, dollars, stopped = [], 0.0, False
 
         def on_line(line):
-            nonlocal dollars
+            nonlocal dollars, stopped
             lines.append(line)
             if (s := line.strip()).startswith("{") and (u := _pi_usage(json.loads(s))):
                 dollars += float((u.get("cost") or {}).get("total", 0.0))
-            return max_dollars is not None and dollars > max_dollars
+            stopped = stopped or (max_dollars is not None and dollars > max_dollars)
+            return stopped
 
         cmd = ["pi", "--agent-dir", tmp, "--model", model, *PI_FLAGS, *extra, "-p", "--", prompt]
-        rc, elapsed, timed_out = _exec_arm(cmd, max_seconds, on_line, grace=0.2)
+        rc, elapsed, timed_out = _exec_arm(cmd, on_line, grace=0.2)
     totals, stop, parsed_model = parse_pi_jsonl(lines)
     ok = rc == 0 and not timed_out and stop not in (None, "error", "aborted")
-    killed = "wall" if timed_out else None
-    return _finish(ok, elapsed, totals, max_dollars, parsed_model or model, killed)
+    killed = "wall" if timed_out else ("dollars" if stopped else None)
+    return _finish(ok, elapsed, totals, parsed_model or model, killed)
 
 
-def run_claude(prompt, model, max_dollars, max_seconds, extra):
+def run_claude(prompt, model, max_dollars, extra):
     with tempfile.TemporaryDirectory(prefix="eval-claude-") as tmp:
         src = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         _copy_secret(src / ".credentials.json", Path(tmp) / ".credentials.json")
+        (Path(tmp) / ".claude.json").write_text(
+            json.dumps({"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}})
+        )
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = tmp
         budget = ["--max-budget-usd", f"{max_dollars:.6g}"] if max_dollars is not None else []
         cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *budget, *extra, "--", prompt]
         lines = []
         rc, elapsed, timed_out = _exec_arm(
-            cmd, max_seconds, lines.append, env=env, grace=0.8, stop_sig=signal.SIGINT
+            cmd, lines.append, env=env, grace=0.8, stop_sig=signal.SIGINT
         )
     totals, ok, parsed_model, killed = parse_claude_jsonl(lines)
     killed = "wall" if timed_out else killed
-    return _finish(
-        rc == 0 and not timed_out and ok,
-        elapsed,
-        totals,
-        max_dollars,
-        parsed_model or model,
-        killed,
-    )
+    return _finish(rc == 0 and not timed_out and ok, elapsed, totals, parsed_model or model, killed)
 
 
 def main(argv=None):
@@ -193,13 +187,12 @@ def main(argv=None):
         type=float,
         default=float(d) if (d := os.environ.get("EVAL_MAX_DOLLARS")) else None,
     )
-    p.add_argument("--max-seconds", type=float)
     a, extra = p.parse_known_args(argv)
     extra = extra[1:] if extra and extra[0] == "--" else extra
     out = (
-        run_pi(a.prompt, a.model, a.profile, a.max_dollars, a.max_seconds, extra)
+        run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra)
         if a.kind == "pi"
-        else run_claude(a.prompt, a.model, a.max_dollars, a.max_seconds, extra)
+        else run_claude(a.prompt, a.model, a.max_dollars, extra)
     )
     print(json.dumps(out), flush=True)
 
