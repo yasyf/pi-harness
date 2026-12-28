@@ -4,7 +4,7 @@ Profiles, an eval runner, and small harness pieces for the pi coding agent.
 
 ## Eval runner (`eval`)
 
-Runs paired coding tasks across two or more arms under per-trial and suite budgets, grades each checkout with the task's `check` command, and reports `pass^1`, `pass^k`, `killed`, `not_run`, flip rate vs. rerun flip rate, median latency, token counts, spend, and package LOC.
+Runs paired coding tasks across two or more arms under per-trial and suite budgets (alternating arm order per task and repeat so drift cancels), grades each checkout with the task's `check` command, and reports `pass^1`, `pass^k`, `killed`, `not_run`, flip rate vs. rerun flip rate, median wall/active/idle latency, token counts including cache writes and their dollar share, spend, and package LOC.
 
 The baseline is the first `--arm`. Every other arm's `flip` column is computed against that first arm.
 
@@ -17,7 +17,7 @@ A JSON array of `{id, repo, ref, prompt, check}` objects, stored in the caller's
 
 ### Arms
 
-An arm is a shell command template that runs one task in `{cwd}` and prints one JSON result line with `{ok, seconds, input_tokens, output_tokens, cache_read_tokens, dollars, model}` (plus optional `command`). Placeholders `{id}`, `{repo}`, `{ref}`, `{prompt}`, `{cwd}`, `{max_dollars}`, `{max_seconds}`, and `{stream_path}` are shell-quoted; other `{...}` text is passed through verbatim.
+An arm is a shell command template that runs one task in `{cwd}` and prints one JSON result line with `{ok, seconds, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_dollars, dollars, model}` (plus optional `command`). Placeholders `{id}`, `{repo}`, `{ref}`, `{prompt}`, `{cwd}`, `{max_dollars}`, `{max_seconds}`, and `{stream_path}` are shell-quoted; other `{...}` text is passed through verbatim.
 
 Built-in arms (`python3 -m eval.arms pi|claude`):
 
@@ -29,9 +29,9 @@ Built-in arms (`python3 -m eval.arms pi|claude`):
 
 Set `--run-dollars` to about 5x the costliest arm's median (for example `5`) so cap kills stay rare:
 
-- A trial stopped by `--run-dollars` or `--run-seconds` is reported under `killed`, never as a failure, and records the spend measured up to the kill (if a wall-killed `claude` trial emits no final `result` event, spend uses the built-in rate table: estimated, wall-killed trials only).
+- A trial stopped by `--run-dollars` or `--run-seconds` is reported under `killed`, never as a failure, and records the spend measured up to the kill (if a wall-killed `claude` trial emits no final `result` event, spend uses the built-in rate table; `claude` cache-write dollar share also uses that rate table).
 - A trial that would start with less than `--run-dollars` left in `--suite-dollars` or less than `--run-seconds` left in `--suite-seconds` does not run and is reported under `not_run`.
-- The `--out` report JSON records `run_dir`, `caps` (`run_dollars`, `run_seconds`, `suite_dollars`, `suite_seconds`), arm templates, and each trial's full `arm_command`, `stream_path`, and `stderr_path`.
+- The `--out` report JSON records `run_dir`, `caps` (`run_dollars`, `run_seconds`, `suite_dollars`, `suite_seconds`), arm templates, and each trial's full `arm_command`, `stream_path`, `stderr_path`, and `active_seconds`/`idle_seconds` derived from the persisted stream timestamps.
 
 ```sh
 python3 -m eval \

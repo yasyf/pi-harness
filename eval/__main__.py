@@ -20,16 +20,8 @@ def main(argv=None):
     arms = dict(s.split("=", 1) for s in a.arm)
     tasks = json.loads(a.tasks.read_text())
     run_dir = a.run_dir or (a.out.parent / f"{a.out.stem}-run" if a.out else None)
-    suite = run_suite(
-        tasks,
-        arms,
-        a.repeats,
-        a.run_dollars,
-        a.run_seconds,
-        a.suite_dollars,
-        a.suite_seconds,
-        run_dir=run_dir,
-    )
+    caps = (a.run_dollars, a.run_seconds, a.suite_dollars, a.suite_seconds)
+    suite = run_suite(tasks, arms, a.repeats, *caps, run_dir=run_dir)
     summary = summarize(suite, a.loc_path)
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)

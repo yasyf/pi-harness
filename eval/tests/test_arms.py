@@ -56,7 +56,7 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
                         "cacheWrite": 25,
                         "output": 40,
                         "cacheRead": 500,
-                        "cost": {"total": 0.01},
+                        "cost": {"cacheWrite": 0.004, "total": 0.01},
                     },
                 },
             }
@@ -94,7 +94,7 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
                         "cacheWrite": 10,
                         "output": 20,
                         "cacheRead": 100,
-                        "cost": {"total": 0.005},
+                        "cost": {"cacheWrite": 0.001, "total": 0.005},
                     }
                 },
             }
@@ -135,6 +135,8 @@ def test_parse_pi_json_mode_and_no_double_count() -> None:
     assert totals["input_tokens"] == 395
     assert totals["output_tokens"] == 125
     assert totals["cache_read_tokens"] == 1400
+    assert totals["cache_write_tokens"] == 35
+    assert totals["cache_write_dollars"] == pytest.approx(0.005)
     assert totals["dollars"] == pytest.approx(0.037)
 
     err_totals, err_stop, err_model = parse_pi_jsonl(
@@ -211,8 +213,62 @@ def test_parse_claude_dedup_and_model_usage() -> None:
         "input_tokens": 175,
         "output_tokens": 40,
         "cache_read_tokens": 500,
+        "cache_write_tokens": 25,
+        "cache_write_dollars": pytest.approx(0.0),
         "dollars": pytest.approx(0.042),
     }
+
+
+def test_parse_claude_cache_write_bedrock_and_1h_ttl() -> None:
+    events = [
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "total_cost_usd": 0.25,
+                "modelUsage": {
+                    "us.anthropic.claude-sonnet-5-5": {
+                        "canonicalModel": "claude-sonnet-5-5",
+                        "inputTokens": 100,
+                        "cacheCreationInputTokens": 60000,
+                        "cacheCreationEphemeral1hInputTokens": 10000,
+                        "outputTokens": 50,
+                        "cacheReadInputTokens": 1000,
+                    }
+                },
+            }
+        )
+    ]
+    totals, ok, _, _ = parse_claude_jsonl(events)
+    assert ok is True
+    assert totals["cache_write_tokens"] == 60000
+    assert totals["cache_write_dollars"] == pytest.approx((50000 * 2.5 + 10000 * 4.0) / 1e6)
+
+    wall_killed = [
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "id": "m1",
+                    "model": "us.anthropic.claude-opus-5-6",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cache_creation_input_tokens": 20000,
+                        "cache_creation": {"ephemeral_1h_input_tokens": 5000},
+                        "output_tokens": 100,
+                        "cache_read_input_tokens": 0,
+                    },
+                },
+            }
+        )
+    ]
+    wtotals, wok, _, _ = parse_claude_jsonl(wall_killed)
+    assert wok is False
+    expected_cw = (15000 * 5 + 5000 * 8) / 1e6
+    assert wtotals["cache_write_tokens"] == 20000
+    assert wtotals["cache_write_dollars"] == pytest.approx(expected_cw)
+    assert wtotals["dollars"] == pytest.approx((1000 * 4 + 100 * 20) / 1e6 + expected_cw)
 
 
 def test_parse_claude_partial_spend_and_budget_error() -> None:
@@ -272,6 +328,8 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
         "input_tokens": 35000,
         "output_tokens": 2000,
         "cache_read_tokens": 150000,
+        "cache_write_tokens": 5000,
+        "cache_write_dollars": pytest.approx(5000 * 5 / 1e6),
         "dollars": pytest.approx(expected_dollars),
     }
 
@@ -299,6 +357,8 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
         "input_tokens": 100,
         "output_tokens": 25,
         "cache_read_tokens": 300,
+        "cache_write_tokens": 20,
+        "cache_write_dollars": pytest.approx(0.0),
         "dollars": pytest.approx(0.12),
     }
 
@@ -417,6 +477,8 @@ def test_run_claude_wall_kill_records_measured_spend(
     assert res["ok"] is False
     assert res["killed"] == "wall"
     assert res["model"] == "claude-opus-5-6"
+    assert res["cache_write_tokens"] == 10000
+    assert res["cache_write_dollars"] == pytest.approx(10000 * 5 / 1e6)
     assert res["dollars"] == pytest.approx((50000 * 4 + 10000 * 5 + 2000 * 20 + 100000 * 0.2) / 1e6)
     stream_events = [json.loads(s) for s in stream_file.read_text().splitlines()]
     assert [e["type"] for e in stream_events] == ["system", "assistant"]

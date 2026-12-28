@@ -1,4 +1,5 @@
 from contextlib import suppress
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import time
 import uuid
 
 ROOT = str(Path(__file__).resolve().parent.parent)
-TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens")
+TOKENS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
 def _kill_tagged(pgid, tag, sig):
@@ -109,6 +110,72 @@ def checkout(repo, ref, dest):
     subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--detach", ref], check=True)
 
 
+def _ts(val):
+    if isinstance(val, (int, float)):
+        return val / 1000.0 if val > 1e11 else float(val)
+    if isinstance(val, str):
+        with suppress(ValueError):
+            return datetime.fromisoformat(val).timestamp()
+    return None
+
+
+def _merge_seconds(intervals):
+    total, ce = 0.0, float("-inf")
+    for s, e in sorted(intervals):
+        if e > (lo := max(s, ce)):
+            total, ce = total + e - lo, e
+    return total
+
+
+def stream_active_seconds(lines, elapsed, end_ts=None):
+    segs, open_req, seen, sess_ts = [], {}, False, None
+    start_ts = None if end_ts is None else end_ts - elapsed
+    for line in lines:
+        if not (s := line.strip()).startswith("{"):
+            continue
+        with suppress(json.JSONDecodeError):
+            ev = json.loads(s)
+            if not isinstance(ev, dict):
+                continue
+            t = ev.get("type")
+            if t == "session":
+                sess_ts = _ts(ev.get("timestamp"))
+            elif t in ("message_start", "message_end"):
+                m = ev.get("message")
+                if isinstance(m, dict) and m.get("role") == "assistant":
+                    ts, dur = _ts(m.get("timestamp")), m.get("durationMs")
+                    if t == "message_start" and ts is not None:
+                        open_req["pi"], seen = [ts, None], True
+                    elif t == "message_end":
+                        open_req.pop("pi", None)
+                        if ts is not None and isinstance(dur, (int, float)):
+                            segs.append((ts, ts + max(0.0, dur / 1000.0)))
+                            seen = True
+            elif t == "result" and isinstance(api := ev.get("duration_api_ms"), (int, float)):
+                return max(0.0, api / 1000.0)
+            elif t == "system" and ev.get("subtype") == "init":
+                t0 = _ts(ev.get("timestamp"))
+                seen = seen or t0 is not None
+                if (t0 := start_ts if t0 is None else t0) is not None:
+                    open_req[None] = [t0, None]
+            elif t in ("assistant", "user") and (ts := _ts(ev.get("timestamp"))) is not None:
+                scope, seen = ev.get("parent_tool_use_id"), True
+                if t == "assistant":
+                    base = start_ts if scope is None and start_ts is not None else ts
+                    open_req[scope] = [open_req.get(scope, [base])[0], ts]
+                else:
+                    if (prev := open_req.get(scope)) and prev[1] is not None:
+                        segs.append(tuple(prev))
+                    open_req[scope] = [ts, None]
+    if not seen:
+        return None
+    end = end_ts if end_ts is not None else (None if sess_ts is None else sess_ts + elapsed)
+    segs.extend(
+        (rs, e) for rs, re in open_req.values() if (e := end if re is None else re) is not None
+    )
+    return _merge_seconds(segs)
+
+
 def _slug(s):
     return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)) or "_"
 
@@ -141,11 +208,6 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
         )
         lines = []
         with stderr_path.open("w", encoding="utf-8") as err_f:
-
-            def on_err(chunk):
-                err_f.write(chunk)
-                err_f.flush()
-
             rc, elapsed, timed_out, stderr = exec_stream(
                 ["sh", "-c", cmd_str],
                 max_seconds,
@@ -153,10 +215,17 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
                 cwd=workdir,
                 env=env,
                 grace=2.0,
-                on_err=on_err,
+                on_err=lambda c: print(c, end="", file=err_f, flush=True),
             )
+        end_ts = time.time()
         if not stream_path.exists():
             stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        secs = round(elapsed, 3)
+        active = stream_active_seconds(
+            stream_path.read_text(encoding="utf-8").splitlines(), elapsed, end_ts
+        )
+        active_s = None if active is None else round(min(secs, max(0.0, active)), 3)
+        idle_s = None if active_s is None else round(secs - active_s, 3)
         result = {}
         for s in reversed(lines):
             if (t := s.strip()).startswith("{"):
@@ -184,8 +253,11 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
             "task": task["id"],
             "trial": trial,
             "ok": arm_ok and check_rc == 0 and not check_to,
-            "seconds": round(elapsed, 3),
+            "seconds": secs,
+            "active_seconds": active_s,
+            "idle_seconds": idle_s,
             **{k: int(result.get(k, 0)) for k in TOKENS},
+            "cache_write_dollars": round(float(result.get("cache_write_dollars", 0.0)), 6),
             "dollars": round(dollars, 6),
             "killed": killed,
             "stderr": stderr,
@@ -201,7 +273,13 @@ def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_sec
     base = _run_dir(run_dir)
     base.mkdir(parents=True, exist_ok=True)
     start, spent, trials, not_run, stopped = time.monotonic(), 0.0, [], [], None
-    schedule = [(i, t, a, p) for i in range(k) for t in tasks for a, p in arms.items()]
+    items, n = list(arms.items()), len(arms)
+    schedule = [
+        (i, t, *items[(i + ti + j) % n])
+        for i in range(k)
+        for ti, t in enumerate(tasks)
+        for j in range(n)
+    ]
     for idx, (i, task, arm, tpl) in enumerate(schedule):
         rem_d, rem_s = suite_dollars - spent, suite_seconds - (time.monotonic() - start)
         if round(rem_d, 6) < run_dollars or rem_s < run_seconds:
