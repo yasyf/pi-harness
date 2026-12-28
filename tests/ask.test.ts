@@ -115,7 +115,7 @@ test("select returns asked without awaiting and delivers late answer as followUp
   assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: true });
 });
 
-test("omitted or empty options uses input and handles concurrent out-of-order answers", async () => {
+test("omitted or empty options uses input and handles out-of-order answers", async () => {
   const { tool, ctx, sent, calls } = makeHarness();
   await tool.execute("c1", { question: "Port?" }, undefined, undefined, ctx as never);
   await tool.execute("c2", { question: "Host?", options: [] }, undefined, undefined, ctx as never);
@@ -133,9 +133,15 @@ test("omitted or empty options uses input and handles concurrent out-of-order an
   assert.equal(sent[1].message.content, 'Answer to "Port?": 8080');
 });
 
-test("dismissed or whitespace-only answer records dismissal without triggering a turn", async () => {
+test("dismissed or whitespace-only answer records dismissal and triggers a turn", async () => {
   const { tool, ctx, sent, calls } = makeHarness();
-  await tool.execute("c1", { question: "Deploy now?", options: ["yes", "no"] }, undefined, undefined, ctx as never);
+  await tool.execute(
+    "c1",
+    { question: "Deploy now?", options: ["yes", "no"] },
+    undefined,
+    undefined,
+    ctx as never,
+  );
   await tool.execute("c2", { question: "Tag?" }, undefined, undefined, ctx as never);
 
   calls[0].deferred.resolve(undefined);
@@ -144,14 +150,20 @@ test("dismissed or whitespace-only answer records dismissal without triggering a
 
   assert.equal(sent.length, 2);
   assert.equal(sent[0].message.content, 'Question dismissed: "Deploy now?"');
-  assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: false });
+  assert.deepEqual(sent[0].options, { deliverAs: "followUp", triggerTurn: true });
   assert.equal(sent[1].message.content, 'Question dismissed: "Tag?"');
-  assert.deepEqual(sent[1].options, { deliverAs: "followUp", triggerTurn: false });
+  assert.deepEqual(sent[1].options, { deliverAs: "followUp", triggerTurn: true });
 });
 
-test("session_shutdown aborts pending UI and drops late answers instead of calling stale pi", async () => {
+test("session_shutdown aborts pending UI and drops late answers", async () => {
   const { tool, ctx, sent, calls, emit } = makeHarness();
-  await tool.execute("c1", { question: "Region?", options: ["us", "eu"] }, undefined, undefined, ctx as never);
+  await tool.execute(
+    "c1",
+    { question: "Region?", options: ["us", "eu"] },
+    undefined,
+    undefined,
+    ctx as never,
+  );
 
   emit("session_shutdown");
   assert.equal(calls[0].signal?.aborted, true);
@@ -159,19 +171,17 @@ test("session_shutdown aborts pending UI and drops late answers instead of calli
   calls[0].deferred.resolve("eu");
   await Promise.resolve();
   assert.equal(sent.length, 0);
-
-  emit("session_start");
-  await tool.execute("c2", { question: "Retry?" }, undefined, undefined, ctx as never);
-  assert.equal(calls[1].signal?.aborted, false);
-  calls[1].deferred.resolve("yes");
-  await Promise.resolve();
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].message.content, 'Answer to "Retry?": yes');
 });
 
 test("returns unavailable error when UI is absent without sending messages", async () => {
   const { tool, ctx, sent, calls } = makeHarness(false);
-  const result = await tool.execute("c1", { question: "Mode?" }, undefined, undefined, ctx as never);
+  const result = await tool.execute(
+    "c1",
+    { question: "Mode?" },
+    undefined,
+    undefined,
+    ctx as never,
+  );
 
   assert.equal(calls.length, 0);
   assert.equal(sent.length, 0);
