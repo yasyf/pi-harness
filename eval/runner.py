@@ -1,5 +1,4 @@
 from contextlib import suppress
-from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -110,26 +109,8 @@ def checkout(repo, ref, dest):
     subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--detach", ref], check=True)
 
 
-def _ts(val):
-    if isinstance(val, (int, float)):
-        return val / 1000.0 if val > 1e11 else float(val)
-    if isinstance(val, str):
-        with suppress(ValueError):
-            return datetime.fromisoformat(val).timestamp()
-    return None
-
-
-def _merge_seconds(intervals):
-    total, ce = 0.0, float("-inf")
-    for s, e in sorted(intervals):
-        if e > (lo := max(s, ce)):
-            total, ce = total + e - lo, e
-    return total
-
-
-def stream_active_seconds(lines, elapsed, end_ts=None):
-    segs, open_req, seen, sess_ts = [], {}, False, None
-    start_ts = None if end_ts is None else end_ts - elapsed
+def stream_api_seconds(lines, end_ts):
+    total, open_start, seen = 0.0, None, False
     for line in lines:
         if not (s := line.strip()).startswith("{"):
             continue
@@ -138,42 +119,21 @@ def stream_active_seconds(lines, elapsed, end_ts=None):
             if not isinstance(ev, dict):
                 continue
             t = ev.get("type")
-            if t == "session":
-                sess_ts = _ts(ev.get("timestamp"))
-            elif t in ("message_start", "message_end"):
+            if t in ("message_start", "message_end"):
                 m = ev.get("message")
                 if isinstance(m, dict) and m.get("role") == "assistant":
-                    ts, dur = _ts(m.get("timestamp")), m.get("durationMs")
-                    if t == "message_start" and ts is not None:
-                        open_req["pi"], seen = [ts, None], True
+                    if t == "message_start" and isinstance(ts := m.get("timestamp"), (int, float)):
+                        open_start = ts / 1000.0
                     elif t == "message_end":
-                        open_req.pop("pi", None)
-                        if ts is not None and isinstance(dur, (int, float)):
-                            segs.append((ts, ts + max(0.0, dur / 1000.0)))
+                        open_start = None
+                        if isinstance(dur := m.get("durationMs"), (int, float)):
+                            total += max(0.0, dur / 1000.0)
                             seen = True
             elif t == "result" and isinstance(api := ev.get("duration_api_ms"), (int, float)):
                 return max(0.0, api / 1000.0)
-            elif t == "system" and ev.get("subtype") == "init":
-                t0 = _ts(ev.get("timestamp"))
-                seen = seen or t0 is not None
-                if (t0 := start_ts if t0 is None else t0) is not None:
-                    open_req[None] = [t0, None]
-            elif t in ("assistant", "user") and (ts := _ts(ev.get("timestamp"))) is not None:
-                scope, seen = ev.get("parent_tool_use_id"), True
-                if t == "assistant":
-                    base = start_ts if scope is None and start_ts is not None else ts
-                    open_req[scope] = [open_req.get(scope, [base])[0], ts]
-                else:
-                    if (prev := open_req.get(scope)) and prev[1] is not None:
-                        segs.append(tuple(prev))
-                    open_req[scope] = [ts, None]
-    if not seen:
-        return None
-    end = end_ts if end_ts is not None else (None if sess_ts is None else sess_ts + elapsed)
-    segs.extend(
-        (rs, e) for rs, re in open_req.values() if (e := end if re is None else re) is not None
-    )
-    return _merge_seconds(segs)
+    if open_start is not None:
+        return total + max(0.0, end_ts - open_start)
+    return total if seen else None
 
 
 def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
@@ -205,9 +165,8 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
         stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         stderr_path.write_text(stderr, encoding="utf-8")
         secs = round(elapsed, 3)
-        active = stream_active_seconds(lines, elapsed, end_ts)
-        active_s = None if active is None else round(min(secs, max(0.0, active)), 3)
-        idle_s = None if active_s is None else round(secs - active_s, 3)
+        api = stream_api_seconds(lines, end_ts)
+        api_s = None if api is None else round(api, 3)
         result = {}
         for s in reversed(lines):
             if (t := s.strip()).startswith("{"):
@@ -236,8 +195,7 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
             "trial": trial,
             "ok": arm_ok and check_rc == 0 and not check_to,
             "seconds": secs,
-            "active_seconds": active_s,
-            "idle_seconds": idle_s,
+            "api_seconds": api_s,
             **{k: int(result.get(k, 0)) for k in TOKENS},
             "cache_write_dollars": round(float(result.get("cache_write_dollars", 0.0)), 6),
             "dollars": round(dollars, 6),

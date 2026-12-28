@@ -68,8 +68,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 0,
                 "ok": True,
                 "seconds": 2.0,
-                "active_seconds": 1.5,
-                "idle_seconds": 0.5,
+                "api_seconds": 1.5,
                 "input_tokens": 100,
                 "output_tokens": 20,
                 "cache_read_tokens": 50,
@@ -86,8 +85,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 0,
                 "ok": False,
                 "seconds": 4.0,
-                "active_seconds": 3.0,
-                "idle_seconds": 1.0,
+                "api_seconds": 3.0,
                 "input_tokens": 200,
                 "output_tokens": 40,
                 "cache_read_tokens": 100,
@@ -104,8 +102,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 1,
                 "ok": True,
                 "seconds": 6.0,
-                "active_seconds": 4.5,
-                "idle_seconds": 1.5,
+                "api_seconds": 4.5,
                 "input_tokens": 300,
                 "output_tokens": 60,
                 "cache_read_tokens": 150,
@@ -122,8 +119,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 1,
                 "ok": True,
                 "seconds": 8.0,
-                "active_seconds": 6.0,
-                "idle_seconds": 2.0,
+                "api_seconds": 6.0,
                 "input_tokens": 400,
                 "output_tokens": 80,
                 "cache_read_tokens": 200,
@@ -140,8 +136,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 0,
                 "ok": True,
                 "seconds": 1.0,
-                "active_seconds": 0.8,
-                "idle_seconds": 0.2,
+                "api_seconds": 0.8,
                 "input_tokens": 80,
                 "output_tokens": 10,
                 "cache_read_tokens": 40,
@@ -158,8 +153,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 0,
                 "ok": False,
                 "seconds": 3.0,
-                "active_seconds": 2.2,
-                "idle_seconds": 0.8,
+                "api_seconds": 2.2,
                 "input_tokens": 120,
                 "output_tokens": 30,
                 "cache_read_tokens": 60,
@@ -176,8 +170,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 1,
                 "ok": True,
                 "seconds": 5.0,
-                "active_seconds": 3.8,
-                "idle_seconds": 1.2,
+                "api_seconds": 3.8,
                 "input_tokens": 160,
                 "output_tokens": 50,
                 "cache_read_tokens": 80,
@@ -194,8 +187,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "trial": 1,
                 "ok": True,
                 "seconds": 7.0,
-                "active_seconds": 5.2,
-                "idle_seconds": 1.8,
+                "api_seconds": 5.2,
                 "input_tokens": 200,
                 "output_tokens": 70,
                 "cache_read_tokens": 100,
@@ -221,8 +213,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     assert base_row["flip_rate"] is None
     assert base_row["rerun_flip_rate"] == pytest.approx(0.5)
     assert base_row["median_seconds"] == pytest.approx(5.0)
-    assert base_row["median_active_seconds"] == pytest.approx(3.75)
-    assert base_row["median_idle_seconds"] == pytest.approx(1.25)
+    assert base_row["median_api_seconds"] == pytest.approx(3.75)
     assert base_row["median_input_tokens"] == pytest.approx(250.0)
     assert base_row["median_cache_write_tokens"] == pytest.approx(100.0)
     assert base_row["cache_write_dollars"] == pytest.approx(0.10)
@@ -235,8 +226,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     assert cand_row["incomplete_tasks"] == ["t2"]
     assert cand_row["flip_rate"] == pytest.approx(0.125)
     assert cand_row["rerun_flip_rate"] == pytest.approx(0.0)
-    assert cand_row["median_active_seconds"] == pytest.approx(3.0)
-    assert cand_row["median_idle_seconds"] == pytest.approx(1.0)
+    assert cand_row["median_api_seconds"] == pytest.approx(3.0)
     assert cand_row["median_cache_write_tokens"] == pytest.approx(40.0)
     assert cand_row["cache_write_dollars"] == pytest.approx(0.032)
     assert cand_row["cache_write_dollar_share"] == pytest.approx(0.2)
@@ -245,11 +235,11 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     table_lines = [line for line in text.splitlines() if line.startswith("|")]
     assert len({line.count("|") for line in table_lines}) == 1
     assert "| arm | model | pass^1 | pass^2 | killed | not_run | flip | rerun |" in text
-    assert "| med_s | med_act | med_idle | med_in | med_out | med_cache | med_cw | cw_$% |" in text
+    assert "| med_s | med_api | med_in | med_out | med_cache | med_cw | cw_$% |" in text
     assert "| base | m-shared | 75.0% | 50.0% | 0 | 0 | - | 50.0% |" in text
-    assert "| 5.0s | 3.8s | 1.2s | 250 | 50 | 125 | 100 | 50.0% | $0.0500 | $0.2000 |" in text
+    assert "| 5.0s | 3.8s | 250 | 50 | 125 | 100 | 50.0% | $0.0500 | $0.2000 |" in text
     assert "| cand | m-shared | 100.0% | 100.0% | 1 | 0 | 12.5% | 0.0% |" in text
-    assert "| 4.0s | 3.0s | 1.0s | 140 | 40 | 70 | 40 | 20.0% | $0.0400 | $0.1600 |" in text
+    assert "| 4.0s | 3.0s | 140 | 40 | 70 | 40 | 20.0% | $0.0400 | $0.1600 |" in text
     assert f"loc({pkg})=4" in text
     assert "arm base (m-shared): python -m eval.arms pi" in text
     assert "arm cand (m-shared): python -m eval.arms claude" in text
@@ -397,8 +387,7 @@ def test_format_report_k1_omits_duplicate_pass1_column() -> None:
     }
     summary = summarize(suite)
     pi_row, claude_row = summary["arms"]
-    assert pi_row["median_active_seconds"] is None
-    assert pi_row["median_idle_seconds"] is None
+    assert pi_row["median_api_seconds"] is None
     assert pi_row["cache_write_dollar_share"] == pytest.approx(0.0)
     assert claude_row["cache_write_dollar_share"] == pytest.approx(0.0)
     text = format_report(summary)
@@ -407,8 +396,8 @@ def test_format_report_k1_omits_duplicate_pass1_column() -> None:
     assert table_lines[0].startswith("| arm | model | pass^1 | killed | not_run |")
     assert table_lines[0].count("pass^1") == 1
     assert len({line.count("|") for line in table_lines}) == 1
-    assert "| pi | m1 | 100.0% | 0 | 0 | - | - | 1.0s | - | - |" in table_lines[2]
-    assert "| claude | m1 | 0.0% | 0 | 0 | 100.0% | - | 1.0s | - | - |" in table_lines[3]
+    assert "| pi | m1 | 100.0% | 0 | 0 | - | - | 1.0s | - |" in table_lines[2]
+    assert "| claude | m1 | 0.0% | 0 | 0 | 100.0% | - | 1.0s | - |" in table_lines[3]
 
     zero_suite = suite | {
         "spent_dollars": 0.0,

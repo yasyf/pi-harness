@@ -77,10 +77,9 @@ def summarize(suite, loc_path=None):
                 "flip_rate": None if base is None else flip_rate(runs, base),
                 "rerun_flip_rate": flip_rate(runs),
                 **{f"median_{m}": _med([r.get(m, 0) for r in ts]) for m in MED},
-                **{
-                    f"median_{m}": _med([r[m] for r in ts if r.get(m) is not None], None)
-                    for m in ("active_seconds", "idle_seconds")
-                },
+                "median_api_seconds": _med(
+                    [r["api_seconds"] for r in ts if r.get("api_seconds") is not None], None
+                ),
                 "cache_write_dollars": cw_dollars,
                 "cache_write_dollar_share": cw_share,
                 "total_dollars": total_dollars,
@@ -114,16 +113,16 @@ def format_report(summary):
     pk_sep = "" if k == 1 else " --- |"
     lines = [
         f"| arm | model | pass^1 |{pk_hdr} killed | not_run | flip | rerun"
-        " | med_s | med_act | med_idle | med_in | med_out | med_cache | med_cw | cw_$% | med_$ | total_$ |",
-        f"| --- | --- | --- |{pk_sep}" + " --- |" * 14,
+        " | med_s | med_api | med_in | med_out | med_cache | med_cw | cw_$% | med_$ | total_$ |",
+        f"| --- | --- | --- |{pk_sep}" + " --- |" * 13,
     ]
     for r in summary["arms"]:
         pk_val = "" if k == 1 else f" {pct(r['pass_k'])} |"
         lines.append(
             f"| {r['arm']} | {r['model'] or '-'} | {pct(r['pass_1'])} |{pk_val}"
             f" {r['killed']} | {r['not_run']} | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])}"
-            f" | {r['median_seconds']:.1f}s | {sec(r.get('median_active_seconds'))}"
-            f" | {sec(r.get('median_idle_seconds'))} | {r['median_input_tokens']:.0f}"
+            f" | {r['median_seconds']:.1f}s | {sec(r.get('median_api_seconds'))}"
+            f" | {r['median_input_tokens']:.0f}"
             f" | {r['median_output_tokens']:.0f} | {r['median_cache_read_tokens']:.0f}"
             f" | {r['median_cache_write_tokens']:.0f} | {pct(r.get('cache_write_dollar_share'))}"
             f" | ${r['median_dollars']:.4f} | ${r['total_dollars']:.4f} |"

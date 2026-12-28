@@ -10,7 +10,7 @@ import time
 import pytest
 
 from eval.__main__ import main as eval_main
-from eval.runner import run_suite, run_trial, stream_active_seconds
+from eval.runner import run_suite, run_trial, stream_api_seconds
 
 
 def _make_repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -493,7 +493,8 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
         )
 
 
-def test_stream_active_seconds_pi_and_claude_variants() -> None:
+def test_stream_api_seconds_pi_and_claude_variants() -> None:
+    end_ts = datetime(2026, 12, 28, 10, 0, 30, tzinfo=UTC).timestamp()
     pi_events = [
         json.dumps({"type": "session", "timestamp": "2026-12-28T10:00:00.000Z"}),
         json.dumps(
@@ -506,6 +507,12 @@ def test_stream_active_seconds_pi_and_claude_variants() -> None:
             {
                 "type": "message_end",
                 "message": {"role": "assistant", "timestamp": 1798452001000, "durationMs": 4000},
+            }
+        ),
+        json.dumps(
+            {
+                "type": "message_end",
+                "message": {"role": "toolResult", "timestamp": 1798452005000, "durationMs": 9000},
             }
         ),
         json.dumps(
@@ -529,10 +536,25 @@ def test_stream_active_seconds_pi_and_claude_variants() -> None:
             }
         ),
     ]
-    assert stream_active_seconds(pi_events, elapsed=30.0) == pytest.approx(7.5)
+    assert stream_api_seconds(pi_events, end_ts) == pytest.approx(7.5)
+
+    pi_parallel = [
+        json.dumps(
+            {
+                "type": "message_end",
+                "message": {"role": "assistant", "timestamp": 1798452001000, "durationMs": 4000},
+            }
+        ),
+        json.dumps(
+            {
+                "type": "message_end",
+                "message": {"role": "assistant", "timestamp": 1798452001000, "durationMs": 3500},
+            }
+        ),
+    ]
+    assert stream_api_seconds(pi_parallel, end_ts) == pytest.approx(7.5)
 
     pi_mid_kill = [
-        json.dumps({"type": "session", "timestamp": "2026-12-28T10:00:00.000Z"}),
         json.dumps(
             {
                 "type": "message_start",
@@ -552,75 +574,28 @@ def test_stream_active_seconds_pi_and_claude_variants() -> None:
             }
         ),
     ]
-    end_ts = datetime(2026, 12, 28, 10, 0, 30, tzinfo=UTC).timestamp()
-    assert stream_active_seconds(pi_mid_kill, elapsed=30.0, end_ts=end_ts) == pytest.approx(22.0)
-    assert stream_active_seconds(pi_mid_kill, elapsed=30.0) == pytest.approx(22.0)
+    assert stream_api_seconds(pi_mid_kill, end_ts) == pytest.approx(22.0)
 
     cl_result = [
         json.dumps({"type": "system", "subtype": "init"}),
         json.dumps({"type": "result", "subtype": "success", "duration_api_ms": 1646}),
     ]
-    assert stream_active_seconds(cl_result, elapsed=2.5) == pytest.approx(1.646)
-    assert stream_active_seconds(
-        [json.dumps({"type": "result", "subtype": "error", "duration_api_ms": 0})], elapsed=1.0
+    assert stream_api_seconds(cl_result, end_ts) == pytest.approx(1.646)
+    assert stream_api_seconds(
+        [json.dumps({"type": "result", "subtype": "error", "duration_api_ms": 0})], end_ts
     ) == pytest.approx(0.0)
 
-    cl_wall_idle = [
-        json.dumps({"type": "system", "subtype": "init"}),
-        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:03.000Z"}),
-        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:05.000Z"}),
-        json.dumps({"type": "user", "timestamp": "2026-12-28T10:00:25.000Z"}),
-        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:30.000Z"}),
-    ]
-    cl_end = datetime(2026, 12, 28, 10, 1, 0, tzinfo=UTC).timestamp()
-    assert stream_active_seconds(cl_wall_idle, elapsed=60.0, end_ts=cl_end) == pytest.approx(10.0)
-
-    cl_wall_active = [
-        *cl_wall_idle,
-        json.dumps({"type": "user", "timestamp": "2026-12-28T10:00:35.000Z"}),
-    ]
-    assert stream_active_seconds(cl_wall_active, elapsed=60.0, end_ts=cl_end) == pytest.approx(35.0)
-
-    cl_subagent = [
+    cl_killed = [
         json.dumps({"type": "system", "subtype": "init", "timestamp": "2026-12-28T10:00:00.000Z"}),
-        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:04.000Z"}),
-        json.dumps(
-            {
-                "type": "user",
-                "parent_tool_use_id": "t1",
-                "timestamp": "2026-12-28T10:00:06.000Z",
-            }
-        ),
-        json.dumps(
-            {
-                "type": "assistant",
-                "parent_tool_use_id": "t1",
-                "timestamp": "2026-12-28T10:00:14.000Z",
-            }
-        ),
-        json.dumps(
-            {
-                "type": "user",
-                "parent_tool_use_id": "t2",
-                "timestamp": "2026-12-28T10:00:10.000Z",
-            }
-        ),
-        json.dumps(
-            {
-                "type": "assistant",
-                "parent_tool_use_id": "t2",
-                "timestamp": "2026-12-28T10:00:16.000Z",
-            }
-        ),
-        json.dumps({"type": "user", "timestamp": "2026-12-28T10:00:20.000Z"}),
-        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:22.000Z"}),
+        json.dumps({"type": "assistant", "timestamp": "2026-12-28T10:00:03.000Z"}),
+        json.dumps({"type": "user", "timestamp": "2026-12-28T10:00:25.000Z"}),
     ]
-    assert stream_active_seconds(cl_subagent, elapsed=30.0) == pytest.approx(16.0)
+    assert stream_api_seconds(cl_killed, end_ts) is None
 
-    assert stream_active_seconds([json.dumps({"ok": True, "dollars": 0.01})], elapsed=5.0) is None
+    assert stream_api_seconds([json.dumps({"ok": True, "dollars": 0.01})], end_ts) is None
 
 
-def test_run_trial_derives_active_idle_and_cache_write_from_stream(
+def test_run_trial_derives_api_seconds_and_cache_write_from_stream(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, sha, _ = _make_repo(tmp_path)
@@ -632,8 +607,8 @@ def test_run_trial_derives_active_idle_and_cache_write_from_stream(
         "import json, time\n"
         "t0 = int(time.time() * 1000)\n"
         "print(json.dumps({'type': 'message_start', 'message': {'role': 'assistant', 'timestamp': t0}}), flush=True)\n"
-        "time.sleep(0.3)\n"
-        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'model': 'claude-opus-5-6', 'stopReason': 'stop', 'timestamp': t0, 'durationMs': 150, 'usage': {'input': 100, 'cacheWrite': 4000, 'output': 50, 'cacheRead': 200, 'cost': {'cacheWrite': 0.02, 'total': 0.05}}}}), flush=True)\n"
+        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'model': 'claude-opus-5-6', 'stopReason': 'toolUse', 'timestamp': t0, 'durationMs': 30000, 'usage': {'input': 40, 'cacheWrite': 1500, 'output': 20, 'cacheRead': 100, 'cost': {'cacheWrite': 0.0075, 'total': 0.02}}}}), flush=True)\n"
+        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'model': 'claude-opus-5-6', 'stopReason': 'stop', 'timestamp': t0, 'durationMs': 25000, 'usage': {'input': 60, 'cacheWrite': 2500, 'output': 30, 'cacheRead': 100, 'cost': {'cacheWrite': 0.0125, 'total': 0.03}}}}), flush=True)\n"
     )
     fake_pi.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -643,9 +618,8 @@ def test_run_trial_derives_active_idle_and_cache_write_from_stream(
     tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model claude-opus-5-6"
     rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir)
     assert rec["ok"] is True
-    assert rec["active_seconds"] == pytest.approx(0.15)
-    assert rec["idle_seconds"] == pytest.approx(round(rec["seconds"] - 0.15, 3))
-    assert rec["idle_seconds"] > 0.1
+    assert rec["api_seconds"] == pytest.approx(55.0)
+    assert rec["api_seconds"] > rec["seconds"]
     assert rec["cache_write_tokens"] == 4000
     assert rec["cache_write_dollars"] == pytest.approx(0.02)
 
@@ -653,8 +627,7 @@ def test_run_trial_derives_active_idle_and_cache_write_from_stream(
     rec_c = run_trial(
         "custom", custom_tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir
     )
-    assert rec_c["active_seconds"] is None
-    assert rec_c["idle_seconds"] is None
+    assert rec_c["api_seconds"] is None
 
 
 def test_run_suite_alternates_arm_order_per_task_and_repeat(tmp_path: Path) -> None:
