@@ -47,6 +47,13 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     (pkg / "mod.py").write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
     suite = {
         "k": 2,
+        "run_dir": str(tmp_path / "run"),
+        "caps": {
+            "run_dollars": 5.0,
+            "run_seconds": 1200.0,
+            "suite_dollars": 40.0,
+            "suite_seconds": 14400.0,
+        },
         "arms": {"base": "python -m eval.arms pi", "cand": "python -m eval.arms claude"},
         "tasks": ["t1", "t2"],
         "spent_dollars": 0.36,
@@ -169,6 +176,8 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     }
     summary = summarize(suite, pkg)
     assert summary["loc"] == 4
+    assert summary["run_dir"] == str(tmp_path / "run")
+    assert summary["caps"] == suite["caps"]
     base_row, cand_row = summary["arms"]
     assert base_row["command"] == "python -m eval.arms pi"
     assert base_row["model"] == "m-shared"

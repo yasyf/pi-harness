@@ -86,9 +86,10 @@ def summarize(suite, loc_path=None):
         "stopped": suite["stopped"],
         "arms": rows,
     }
-    return out | (
-        {"loc_path": str(loc_path), "loc": count_loc(loc_path)} if loc_path is not None else {}
-    )
+    extras = {key: suite[key] for key in ("run_dir", "caps") if key in suite}
+    if loc_path is not None:
+        extras |= {"loc_path": str(loc_path), "loc": count_loc(loc_path)}
+    return out | extras
 
 
 def format_report(summary):

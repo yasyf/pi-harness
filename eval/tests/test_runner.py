@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shlex
@@ -7,6 +8,7 @@ import time
 
 import pytest
 
+from eval.__main__ import main as eval_main
 from eval.runner import run_suite, run_trial
 
 
@@ -89,6 +91,8 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
     assert rec_arm_fail["ok"] is False
     assert rec_arm_fail["check_rc"] is None
     assert "boom" in rec_arm_fail["stderr"]
+    assert "boom" in Path(rec_arm_fail["stderr_path"]).read_text()
+    assert Path(rec_arm_fail["stream_path"]).is_file()
     assert not sentinel.exists()
 
     alt_task = task | {"ref": alt_sha, "check": '[ "$(cat data.txt)" = alt ]'}
@@ -220,14 +224,19 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     fake_pi.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "empty_agent"))
+    run_dir = (tmp_path / "run").resolve()
     task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
     tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model m-pi"
-    rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=1.5)
+    rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=1.5, run_dir=run_dir)
     assert rec["ok"] is False
     assert rec["killed"] == "wall"
     assert rec["model"] == "m-pi"
     assert rec["dollars"] == pytest.approx(0.04)
     assert rec["input_tokens"] == 123
+    assert Path(rec["stream_path"]).is_relative_to(run_dir)
+    assert Path(rec["stderr_path"]).is_relative_to(run_dir)
+    assert json.loads(Path(rec["stream_path"]).read_text().splitlines()[0])["type"] == "message_end"
+    assert shlex.split(rec["arm_command"])[0] == "pi"
     assert pidfile.exists()
     _assert_dead(int(pidfile.read_text()))
 
@@ -248,12 +257,19 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     fake_claude.chmod(0o755)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_claude"))
     cl_tpl = f"{shlex.quote(sys.executable)} -m eval.arms claude --model claude-opus-5-6"
-    rec_cl = run_trial("claude", cl_tpl, task, 0, max_dollars=5.0, max_seconds=1.0)
+    rec_cl = run_trial("claude", cl_tpl, task, 0, max_dollars=5.0, max_seconds=1.0, run_dir=run_dir)
     assert rec_cl["ok"] is False
     assert rec_cl["killed"] == "wall"
     assert rec_cl["model"] == "claude-opus-5-6"
     assert rec_cl["dollars"] == pytest.approx(0.19)
     assert rec_cl["input_tokens"] == 250
+    cl_events = [json.loads(s) for s in Path(rec_cl["stream_path"]).read_text().splitlines()]
+    assert [e["type"] for e in cl_events] == ["system", "result"]
+    assert Path(rec_cl["stream_path"]).is_relative_to(run_dir)
+    assert Path(rec_cl["stderr_path"]).is_relative_to(run_dir)
+    cl_argv = shlex.split(rec_cl["arm_command"])
+    assert cl_argv[0] == "claude"
+    assert cl_argv[cl_argv.index("--setting-sources") + 1] == "project"
     assert claude_pid.exists()
     _assert_dead(int(claude_pid.read_text()))
 
@@ -332,3 +348,127 @@ def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path
     assert suite_w["trials"][0]["killed"] is None
     assert len(suite_w["not_run"]) == 5
     assert suite_w["elapsed_seconds"] < 3.6
+
+
+def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_claude = bin_dir / "claude"
+    fake_claude.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "print('claude-stderr-line', file=sys.stderr, flush=True)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
+        "print(json.dumps({'type': 'assistant', 'message': {'id': 'm1', 'model': 'claude-opus-5-6', 'content': [{'type': 'tool_use', 'name': 'Read'}], 'usage': {'input_tokens': 10, 'output_tokens': 4}}}), flush=True)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'total_cost_usd': 0.02, 'modelUsage': {'claude-opus-5-6': {'inputTokens': 10, 'cacheCreationInputTokens': 0, 'outputTokens': 4, 'cacheReadInputTokens': 0}}}), flush=True)\n"
+    )
+    fake_claude.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_claude"))
+
+    tasks_file = tmp_path / "tasks.json"
+    tasks_file.write_text(
+        json.dumps(
+            [{"id": "t1", "repo": str(repo), "ref": sha, "prompt": "fix data.txt", "check": "true"}]
+        )
+    )
+    py = shlex.quote(sys.executable)
+    claude_tpl = f"{py} -m eval.arms claude --model claude-opus-5-6 --empty-settings"
+    custom_tpl = (
+        f"{py} -c \"import json, sys; print('custom-err', file=sys.stderr); "
+        'print(json.dumps(dict(ok=True, model=sys.argv[1], dollars=0.01)))" {id}'
+    )
+    monkeypatch.chdir(tmp_path)
+    run_dir = (tmp_path / "artifacts").resolve()
+    out_file = tmp_path / "out" / "report.json"
+    eval_main(
+        [
+            "--tasks",
+            str(tasks_file),
+            "--arm",
+            f"claude-empty={claude_tpl}",
+            "--arm",
+            f"custom={custom_tpl}",
+            "-k",
+            "1",
+            "--run-dollars",
+            "5",
+            "--run-seconds",
+            "30",
+            "--suite-dollars",
+            "40",
+            "--suite-seconds",
+            "300",
+            "--run-dir",
+            "artifacts",
+            "--out",
+            str(out_file),
+        ]
+    )
+    report = json.loads(out_file.read_text())
+    expected_caps = {
+        "run_dollars": 5.0,
+        "run_seconds": 30.0,
+        "suite_dollars": 40.0,
+        "suite_seconds": 300.0,
+    }
+    assert report["suite"]["caps"] == expected_caps
+    assert report["summary"]["caps"] == expected_caps
+    assert report["suite"]["run_dir"] == str(run_dir)
+    assert report["summary"]["run_dir"] == str(run_dir)
+    assert report["suite"]["arms"] == {"claude-empty": claude_tpl, "custom": custom_tpl}
+
+    claude_trial, custom_trial = report["suite"]["trials"]
+    assert claude_trial["command"] == claude_tpl
+    cl_argv = shlex.split(claude_trial["arm_command"])
+    assert cl_argv[0] == "claude"
+    assert cl_argv[cl_argv.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in cl_argv
+    assert cl_argv[cl_argv.index("--max-budget-usd") + 1] == "5"
+    assert cl_argv[-2:] == ["--", "fix data.txt"]
+    cl_stream = Path(claude_trial["stream_path"])
+    cl_stderr = Path(claude_trial["stderr_path"])
+    assert cl_stream.is_relative_to(run_dir)
+    assert cl_stderr.is_relative_to(run_dir)
+    assert [json.loads(s)["type"] for s in cl_stream.read_text().splitlines()] == [
+        "system",
+        "assistant",
+        "result",
+    ]
+    assert "claude-stderr-line" in cl_stderr.read_text()
+
+    assert custom_trial["command"] == custom_tpl
+    assert custom_trial["arm_command"].endswith(" t1")
+    assert Path(custom_trial["stream_path"]).is_relative_to(run_dir)
+    assert json.loads(Path(custom_trial["stream_path"]).read_text().strip())["model"] == "t1"
+    assert "custom-err" in Path(custom_trial["stderr_path"]).read_text()
+
+    out_default = tmp_path / "default_out" / "r2.json"
+    eval_main(
+        [
+            "--tasks",
+            str(tasks_file),
+            "--arm",
+            f"custom={custom_tpl}",
+            "-k",
+            "1",
+            "--run-dollars",
+            "5",
+            "--run-seconds",
+            "30",
+            "--suite-dollars",
+            "40",
+            "--suite-seconds",
+            "300",
+            "--out",
+            str(out_default),
+        ]
+    )
+    report2 = json.loads(out_default.read_text())
+    expected_default_dir = (out_default.parent / "r2-run").resolve()
+    assert report2["suite"]["run_dir"] == str(expected_default_dir)
+    assert Path(report2["suite"]["trials"][0]["stream_path"]).is_relative_to(expected_default_dir)
+    assert Path(report2["suite"]["trials"][0]["stream_path"]).is_file()

@@ -109,7 +109,19 @@ def checkout(repo, ref, dest):
     subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--detach", ref], check=True)
 
 
-def run_trial(arm, template, task, trial, max_dollars, max_seconds):
+def _slug(s):
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)) or "_"
+
+
+def _run_dir(run_dir):
+    return Path(run_dir if run_dir is not None else tempfile.mkdtemp(prefix="eval-run-")).resolve()
+
+
+def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None):
+    trial_dir = _run_dir(run_dir) / "trials" / _slug(arm) / _slug(task["id"]) / str(trial)
+    trial_dir.mkdir(parents=True, exist_ok=True)
+    stream_path = trial_dir / "stream.jsonl"
+    stderr_path = trial_dir / "stderr.log"
     with tempfile.TemporaryDirectory(prefix="eval-") as tmp:
         workdir = Path(tmp) / "work"
         checkout(task["repo"], task["ref"], workdir)
@@ -117,6 +129,7 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
             "cwd": str(workdir),
             "max_dollars": f"{max_dollars:.6g}",
             "max_seconds": f"{max_seconds:.6g}",
+            "stream_path": str(stream_path),
         }
         py_path = os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), ROOT)))
         env = (
@@ -127,9 +140,23 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
             r"\{(" + "|".join(map(re.escape, quoted)) + r")\}", lambda m: quoted[m[1]], template
         )
         lines = []
-        rc, elapsed, timed_out, stderr = exec_stream(
-            ["sh", "-c", cmd_str], max_seconds, lines.append, cwd=workdir, env=env, grace=2.0
-        )
+        with stderr_path.open("w", encoding="utf-8") as err_f:
+
+            def on_err(chunk):
+                err_f.write(chunk)
+                err_f.flush()
+
+            rc, elapsed, timed_out, stderr = exec_stream(
+                ["sh", "-c", cmd_str],
+                max_seconds,
+                lines.append,
+                cwd=workdir,
+                env=env,
+                grace=2.0,
+                on_err=on_err,
+            )
+        if not stream_path.exists():
+            stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         result = {}
         for s in reversed(lines):
             if (t := s.strip()).startswith("{"):
@@ -152,6 +179,7 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
         return {
             "arm": arm,
             "command": template,
+            "arm_command": result.get("command") or cmd_str,
             "model": result.get("model"),
             "task": task["id"],
             "trial": trial,
@@ -161,13 +189,17 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds):
             "dollars": round(dollars, 6),
             "killed": killed,
             "stderr": stderr,
+            "stream_path": str(stream_path),
+            "stderr_path": str(stderr_path),
             "check_rc": check_rc,
             "check_timed_out": check_to,
             "check_output": check_output,
         }
 
 
-def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_seconds):
+def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_seconds, run_dir=None):
+    base = _run_dir(run_dir)
+    base.mkdir(parents=True, exist_ok=True)
     start, spent, trials, not_run, stopped = time.monotonic(), 0.0, [], [], None
     schedule = [(i, t, a, p) for i in range(k) for t in tasks for a, p in arms.items()]
     for idx, (i, task, arm, tpl) in enumerate(schedule):
@@ -176,11 +208,18 @@ def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_sec
             stopped = "suite_dollars" if round(rem_d, 6) < run_dollars else "suite_seconds"
             not_run = [{"arm": a, "task": t["id"], "trial": j} for j, t, a, _ in schedule[idx:]]
             break
-        rec = run_trial(arm, tpl, task, i, run_dollars, run_seconds)
+        rec = run_trial(arm, tpl, task, i, run_dollars, run_seconds, run_dir=base)
         spent += rec["dollars"]
         trials.append(rec)
     return {
         "k": k,
+        "run_dir": str(base),
+        "caps": {
+            "run_dollars": run_dollars,
+            "run_seconds": run_seconds,
+            "suite_dollars": suite_dollars,
+            "suite_seconds": suite_seconds,
+        },
         "arms": dict(arms),
         "tasks": [t["id"] for t in tasks],
         "trials": trials,

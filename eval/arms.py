@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import tempfile
@@ -14,7 +15,7 @@ CAMEL = ("inputTokens", "cacheCreationInputTokens", "outputTokens", "cacheReadIn
 PI_FLAGS = ("--mode", "json", "--no-session")
 CLAUDE_FLAGS = (
     "-p --output-format stream-json --verbose --no-session-persistence"
-    " --permission-mode bypassPermissions --setting-sources project"
+    " --permission-mode bypassPermissions"
 ).split()
 ESTIMATED_WALL_KILL_RATES = {
     "claude-fable-5-2": (8, 10, 40, 0.2),
@@ -30,18 +31,32 @@ ESTIMATED_WALL_KILL_RATES = {
 }
 
 
-def _exec_arm(cmd, on_line, **kw):
+def _exec_arm(cmd, on_line, stream_path=None, **kw):
     def on_term(*_):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(143)
 
     start, prev = time.monotonic(), signal.signal(signal.SIGTERM, on_term)
+    sf = None
+    if stream_path:
+        p = Path(stream_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        sf = p.open("w", encoding="utf-8")
+
+    def handle(line):
+        if sf:
+            sf.write(line + "\n")
+            sf.flush()
+        return on_line(line)
+
     try:
-        rc, elapsed, timed_out, _ = exec_stream(cmd, None, on_line, on_err=sys.stderr.write, **kw)
+        rc, elapsed, timed_out, _ = exec_stream(cmd, None, handle, on_err=sys.stderr.write, **kw)
         return rc, elapsed, timed_out
     except SystemExit:
         return -signal.SIGTERM, time.monotonic() - start, True
     finally:
+        if sf:
+            sf.close()
         sys.stderr.flush()
         signal.signal(signal.SIGTERM, prev)
 
@@ -113,13 +128,14 @@ def parse_claude_jsonl(lines):
     return totals, ok, model, killed
 
 
-def _finish(ok, elapsed, totals, model, killed=None):
+def _finish(ok, elapsed, totals, model, command, killed=None):
     out = {
         "ok": ok and killed is None,
         "seconds": round(elapsed, 3),
         **{k: int(totals[k]) for k in ("input_tokens", "output_tokens", "cache_read_tokens")},
         "dollars": round(float(totals["dollars"]), 6),
         "model": model,
+        "command": shlex.join(command),
     }
     return out | ({"killed": killed} if killed else {})
 
@@ -130,7 +146,7 @@ def _copy_secret(src, dst):
         os.chmod(dst, 0o600)
 
 
-def run_pi(prompt, model, profile, max_dollars, extra):
+def run_pi(prompt, model, profile, max_dollars, extra, stream_path=None):
     with tempfile.TemporaryDirectory(prefix="eval-pi-") as tmp:
         p = Path(profile) if profile else None
         raw = (p / "settings.json" if p.is_dir() else p).read_bytes() if p else b"{}"
@@ -148,31 +164,41 @@ def run_pi(prompt, model, profile, max_dollars, extra):
             return stopped
 
         cmd = ["pi", "--agent-dir", tmp, "--model", model, *PI_FLAGS, *extra, "-p", "--", prompt]
-        rc, elapsed, timed_out = _exec_arm(cmd, on_line, grace=0.2)
+        rc, elapsed, timed_out = _exec_arm(cmd, on_line, stream_path=stream_path, grace=0.2)
     totals, stop, parsed_model = parse_pi_jsonl(lines)
     ok = rc == 0 and not timed_out and stop not in (None, "error", "aborted")
     killed = "wall" if timed_out else ("dollars" if stopped else None)
-    return _finish(ok, elapsed, totals, parsed_model or model, killed)
+    return _finish(ok, elapsed, totals, parsed_model or model, cmd, killed)
 
 
-def run_claude(prompt, model, max_dollars, extra):
+def run_claude(prompt, model, max_dollars, extra, stream_path=None, empty_settings=False):
     with tempfile.TemporaryDirectory(prefix="eval-claude-") as tmp:
         src = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         _copy_secret(src / ".credentials.json", Path(tmp) / ".credentials.json")
-        (Path(tmp) / ".claude.json").write_text(
-            json.dumps({"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}})
-        )
+        if not empty_settings:
+            (Path(tmp) / ".claude.json").write_text(
+                json.dumps(
+                    {"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}}
+                )
+            )
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = tmp
+        settings = (
+            ["--setting-sources", "", "--strict-mcp-config"]
+            if empty_settings
+            else ["--setting-sources", "project"]
+        )
         budget = ["--max-budget-usd", f"{max_dollars:.6g}"] if max_dollars is not None else []
-        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *budget, *extra, "--", prompt]
+        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *settings, *budget, *extra, "--", prompt]
         lines = []
         rc, elapsed, timed_out = _exec_arm(
-            cmd, lines.append, env=env, grace=0.8, stop_sig=signal.SIGINT
+            cmd, lines.append, stream_path=stream_path, env=env, grace=0.8, stop_sig=signal.SIGINT
         )
     totals, ok, parsed_model, killed = parse_claude_jsonl(lines)
     killed = "wall" if timed_out else killed
-    return _finish(rc == 0 and not timed_out and ok, elapsed, totals, parsed_model or model, killed)
+    return _finish(
+        rc == 0 and not timed_out and ok, elapsed, totals, parsed_model or model, cmd, killed
+    )
 
 
 def main(argv=None):
@@ -182,6 +208,8 @@ def main(argv=None):
         key = f"EVAL_{name.upper()}"
         p.add_argument(f"--{name}", default=os.environ.get(key), required=key not in os.environ)
     p.add_argument("--profile")
+    p.add_argument("--empty-settings", action="store_true")
+    p.add_argument("--stream-path", default=os.environ.get("EVAL_STREAM_PATH"))
     p.add_argument(
         "--max-dollars",
         type=float,
@@ -190,9 +218,9 @@ def main(argv=None):
     a, extra = p.parse_known_args(argv)
     extra = extra[1:] if extra and extra[0] == "--" else extra
     out = (
-        run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra)
+        run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra, a.stream_path)
         if a.kind == "pi"
-        else run_claude(a.prompt, a.model, a.max_dollars, extra)
+        else run_claude(a.prompt, a.model, a.max_dollars, extra, a.stream_path, a.empty_settings)
     )
     print(json.dumps(out), flush=True)
 
