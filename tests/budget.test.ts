@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const EXTENSIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "extensions");
-const MAX_ASK_LINES = 76;
+const MAX_ASK_LINES = 74;
 const MAX_COLUMNS = 100;
 
 function listSourceFiles(dir: string): string[] {
@@ -25,7 +25,10 @@ function lineCount(text: string): number {
 test("ask extension stays within its line budget and column width", () => {
   const text = readFileSync(join(EXTENSIONS_DIR, "ask.ts"), "utf8");
   const count = lineCount(text);
-  assert.ok(count <= MAX_ASK_LINES, `extensions/ask.ts has ${count} lines; cap is ${MAX_ASK_LINES}`);
+  assert.ok(
+    count <= MAX_ASK_LINES,
+    `extensions/ask.ts has ${count} lines; cap is ${MAX_ASK_LINES}`,
+  );
   const longLines = text
     .split(/\r?\n/)
     .map((line, i) => ({ line: i + 1, width: line.length }))

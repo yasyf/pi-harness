@@ -20,10 +20,7 @@ const AskParams = {
 };
 
 export default function askExtension(pi: ExtensionAPI): void {
-  let session = new AbortController();
-  pi.on("session_start", () => {
-    if (session.signal.aborted) session = new AbortController();
-  });
+  const session = new AbortController();
   pi.on("session_shutdown", () => {
     session.abort();
   });
@@ -32,10 +29,11 @@ export default function askExtension(pi: ExtensionAPI): void {
     name: "ask",
     label: "Ask",
     description:
-      "Ask the user without blocking; returns at once and delivers the answer as a follow-up.",
-    promptSnippet: "Ask the user a non-blocking question (options or free-text input)",
+      "Ask once for a decision the repo cannot settle; non-blocking, answer arrives as follow-up.",
+    promptSnippet: "Ask once for a real decision you cannot settle from the repo (non-blocking)",
     promptGuidelines: [
-      "Use ask when a decision depends on the user; it returns at once and answers arrive later.",
+      "Only ask for a real decision you cannot settle from the repo; otherwise keep working.",
+      "Combine related unknowns into one ask call; never ask follow-up or clarifying chains.",
       "After calling ask, continue independent work or end your turn to wait for the answer.",
     ],
     parameters: AskParams,
@@ -64,7 +62,7 @@ export default function askExtension(pi: ExtensionAPI): void {
             display: true,
             details: { question, answer: answered ? value : null },
           },
-          { deliverAs: "followUp", triggerTurn: answered },
+          { deliverAs: "followUp", triggerTurn: true },
         );
       });
       return {
