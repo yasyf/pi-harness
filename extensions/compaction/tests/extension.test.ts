@@ -362,7 +362,9 @@ describe("compactionExtension tools", () => {
     const res = await h.runTurnEnd();
     const comp = res?.entries?.find((e) => e.type === "compaction");
     expect(comp?.type).toBe("compaction");
-    const after = Number((comp?.type === "compaction" ? comp.details?.windowAfter : 0) ?? 0);
+    const details =
+      comp?.type === "compaction" ? (comp.details as { windowAfter?: number }) : undefined;
+    const after = details?.windowAfter ?? 0;
     expect(after).toBeGreaterThan(0);
 
     h.setUsage(null);
