@@ -2,15 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.report import (
-    arm_flip_rate,
-    count_loc,
-    format_report,
-    pair_flip,
-    pass_pow_k,
-    rerun_flip_rate,
-    summarize,
-)
+from eval.report import count_loc, flip_rate, format_report, pass_pow_k, summarize
 
 
 def test_pass_pow_k() -> None:
@@ -18,20 +10,21 @@ def test_pass_pow_k() -> None:
     assert pass_pow_k(outcomes, 1) == pytest.approx(5 / 9)
     assert pass_pow_k(outcomes, 2) == pytest.approx(4 / 9)
     assert pass_pow_k(outcomes, 3) == pytest.approx(1 / 3)
-    assert pass_pow_k(outcomes, 4) == pytest.approx(0.0)
-    assert pass_pow_k({"a": [True, True], "b": [True]}, 2) == pytest.approx(0.5)
+    assert pass_pow_k(outcomes, 4) is None
+    assert pass_pow_k({"a": [True, True], "b": [True]}, 2) == pytest.approx(1.0)
+    assert pass_pow_k({"a": [True], "b": []}, 1) == pytest.approx(1.0)
     assert pass_pow_k({}, 2) is None
 
 
-def test_flip_rates() -> None:
-    assert pair_flip({"t1": True, "t2": False}, {"t1": True, "t2": True}) == pytest.approx(0.5)
-    assert pair_flip({"t1": True}, {"t2": False}) is None
+def test_flip_rate() -> None:
+    assert flip_rate([{"t1": True, "t2": False}], [{"t1": True, "t2": True}]) == pytest.approx(0.5)
+    assert flip_rate([{"t1": True}], [{"t2": False}]) is None
     runs = [{"t1": True, "t2": True}, {"t1": True, "t2": False}, {"t1": False, "t2": False}]
-    assert rerun_flip_rate(runs[:1]) is None
-    assert rerun_flip_rate(runs) == pytest.approx(2 / 3)
+    assert flip_rate(runs[:1]) is None
+    assert flip_rate(runs) == pytest.approx(2 / 3)
     base = [{"t1": True, "t2": True}, {"t1": True, "t2": True}]
     cand = [{"t1": True, "t2": False}, {"t1": False, "t2": False}]
-    assert arm_flip_rate(cand, base) == pytest.approx(0.75)
+    assert flip_rate(cand, base) == pytest.approx(0.75)
 
 
 def test_count_loc(tmp_path: Path) -> None:
@@ -56,14 +49,14 @@ def test_summarize_and_format(tmp_path: Path) -> None:
         "k": 2,
         "arms": {"base": "python -m eval.arms pi", "cand": "python -m eval.arms claude"},
         "tasks": ["t1", "t2"],
-        "spent_dollars": 0.14,
+        "spent_dollars": 0.36,
         "elapsed_seconds": 12.5,
-        "stopped": "suite_dollars",
+        "stopped": None,
         "trials": [
             {
                 "arm": "base",
                 "command": "python -m eval.arms pi",
-                "model": "m-pi",
+                "model": "m-shared",
                 "task": "t1",
                 "trial": 0,
                 "ok": True,
@@ -77,7 +70,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
             {
                 "arm": "base",
                 "command": "python -m eval.arms pi",
-                "model": "m-pi",
+                "model": "m-shared",
                 "task": "t2",
                 "trial": 0,
                 "ok": False,
@@ -86,12 +79,12 @@ def test_summarize_and_format(tmp_path: Path) -> None:
                 "output_tokens": 40,
                 "cache_read_tokens": 100,
                 "dollars": 0.04,
-                "killed": "wall",
+                "killed": None,
             },
             {
                 "arm": "base",
                 "command": "python -m eval.arms pi",
-                "model": "m-pi",
+                "model": "m-shared",
                 "task": "t1",
                 "trial": 1,
                 "ok": True,
@@ -105,7 +98,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
             {
                 "arm": "base",
                 "command": "python -m eval.arms pi",
-                "model": "m-pi",
+                "model": "m-shared",
                 "task": "t2",
                 "trial": 1,
                 "ok": True,
@@ -119,7 +112,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
             {
                 "arm": "cand",
                 "command": "python -m eval.arms claude",
-                "model": "m-claude",
+                "model": "m-shared",
                 "task": "t1",
                 "trial": 0,
                 "ok": True,
@@ -133,21 +126,21 @@ def test_summarize_and_format(tmp_path: Path) -> None:
             {
                 "arm": "cand",
                 "command": "python -m eval.arms claude",
-                "model": "m-claude",
+                "model": "m-shared",
                 "task": "t2",
                 "trial": 0,
-                "ok": True,
+                "ok": False,
                 "seconds": 3.0,
                 "input_tokens": 120,
                 "output_tokens": 30,
                 "cache_read_tokens": 60,
                 "dollars": 0.03,
-                "killed": None,
+                "killed": "wall",
             },
             {
                 "arm": "cand",
                 "command": "python -m eval.arms claude",
-                "model": "m-claude",
+                "model": "m-shared",
                 "task": "t1",
                 "trial": 1,
                 "ok": True,
@@ -161,7 +154,7 @@ def test_summarize_and_format(tmp_path: Path) -> None:
             {
                 "arm": "cand",
                 "command": "python -m eval.arms claude",
-                "model": "m-claude",
+                "model": "m-shared",
                 "task": "t2",
                 "trial": 1,
                 "ok": True,
@@ -178,38 +171,41 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     assert summary["loc"] == 4
     base_row, cand_row = summary["arms"]
     assert base_row["command"] == "python -m eval.arms pi"
-    assert base_row["model"] == "m-pi"
+    assert base_row["model"] == "m-shared"
     assert base_row["incomplete_tasks"] == []
     assert base_row["pass_1"] == pytest.approx(0.75)
     assert base_row["pass_k"] == pytest.approx(0.5)
+    assert base_row["killed"] == 0
+    assert base_row["not_run"] == 0
     assert base_row["flip_rate"] is None
     assert base_row["rerun_flip_rate"] == pytest.approx(0.5)
     assert base_row["median_seconds"] == pytest.approx(5.0)
     assert base_row["median_input_tokens"] == pytest.approx(250.0)
-    assert base_row["killed"] == 1
-    assert cand_row["command"] == "python -m eval.arms claude"
-    assert cand_row["model"] == "m-claude"
+    assert cand_row["graded"] == 3
+    assert cand_row["killed"] == 1
+    assert cand_row["not_run"] == 0
     assert cand_row["pass_1"] == pytest.approx(1.0)
     assert cand_row["pass_k"] == pytest.approx(1.0)
-    assert cand_row["flip_rate"] == pytest.approx(0.25)
+    assert cand_row["incomplete_tasks"] == ["t2"]
+    assert cand_row["flip_rate"] == pytest.approx(0.125)
     assert cand_row["rerun_flip_rate"] == pytest.approx(0.0)
     assert cand_row["total_dollars"] == pytest.approx(0.16)
     text = format_report(summary)
-    assert "| arm | model | pass^1 | pass^2 | flip | rerun |" in text
-    assert "| base | m-pi | 75.0% | 50.0% | - | 50.0% |" in text
-    assert "| cand | m-claude | 100.0% | 100.0% | 25.0% | 0.0% |" in text
+    assert "| arm | model | pass^1 | pass^2 | killed | not_run | flip | rerun |" in text
+    assert "| base | m-shared | 75.0% | 50.0% | 0 | 0 | - | 50.0% |" in text
+    assert "| cand | m-shared | 100.0% | 100.0% | 1 | 0 | 12.5% | 0.0% |" in text
     assert f"loc({pkg})=4" in text
-    assert "stopped=suite_dollars" in text
-    assert "arm base (m-pi): python -m eval.arms pi" in text
-    assert "arm cand (m-claude): python -m eval.arms claude" in text
+    assert "arm base (m-shared): python -m eval.arms pi" in text
+    assert "arm cand (m-shared): python -m eval.arms claude" in text
+    assert "incomplete cand (<2 graded): t2" in text
 
 
-def test_incomplete_tasks_counted_as_failures_and_reported_by_name() -> None:
+def test_killed_and_not_run_never_counted_as_failures() -> None:
     suite = {
         "k": 2,
-        "arms": {"base": "cmd-a"},
+        "arms": {"base": "cmd-a", "all_killed": "cmd-b"},
         "tasks": ["alpha", "beta", "gamma"],
-        "spent_dollars": 0.05,
+        "spent_dollars": 0.15,
         "elapsed_seconds": 3.0,
         "stopped": "suite_dollars",
         "trials": [
@@ -255,12 +251,50 @@ def test_incomplete_tasks_counted_as_failures_and_reported_by_name() -> None:
                 "dollars": 0.01,
                 "killed": None,
             },
+            {
+                "arm": "base",
+                "command": "cmd-a",
+                "model": "m1",
+                "task": "beta",
+                "trial": 1,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.05,
+                "killed": "dollars",
+            },
+            {
+                "arm": "all_killed",
+                "command": "cmd-b",
+                "model": "m1",
+                "task": "alpha",
+                "trial": 0,
+                "ok": False,
+                "seconds": 1.0,
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_read_tokens": 0,
+                "dollars": 0.05,
+                "killed": "wall",
+            },
         ],
     }
     summary = summarize(suite)
-    row = summary["arms"][0]
-    assert row["pass_1"] == pytest.approx(2 / 3)
-    assert row["pass_k"] == pytest.approx(1 / 3)
-    assert row["incomplete_tasks"] == ["beta", "gamma"]
+    base_row, killed_row = summary["arms"]
+    assert base_row["graded"] == 3
+    assert base_row["killed"] == 1
+    assert base_row["not_run"] == 2
+    assert base_row["pass_1"] == pytest.approx(1.0)
+    assert base_row["pass_k"] == pytest.approx(1.0)
+    assert base_row["incomplete_tasks"] == ["beta", "gamma"]
+    assert killed_row["graded"] == 0
+    assert killed_row["killed"] == 1
+    assert killed_row["not_run"] == 5
+    assert killed_row["pass_1"] is None
+    assert killed_row["pass_k"] is None
     text = format_report(summary)
-    assert "incomplete base (<2 trials): beta, gamma" in text
+    assert "| base | m1 | 100.0% | 100.0% | 1 | 2 |" in text
+    assert "| all_killed | m1 | - | - | 1 | 5 |" in text
+    assert "incomplete base (<2 graded): beta, gamma" in text

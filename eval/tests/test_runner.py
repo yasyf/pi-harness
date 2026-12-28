@@ -10,7 +10,7 @@ import pytest
 from eval.runner import run_suite, run_trial
 
 
-def _make_repo(tmp_path: Path) -> tuple[Path, str]:
+def _make_repo(tmp_path: Path) -> tuple[Path, str, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com"]
@@ -24,8 +24,11 @@ def _make_repo(tmp_path: Path) -> tuple[Path, str]:
     subprocess.run([*git, "checkout", "-q", "-b", "alt"], check=True)
     (repo / "data.txt").write_text("alt\n")
     subprocess.run([*git, "commit", "-q", "-am", "alt"], check=True)
+    alt_sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
     subprocess.run([*git, "checkout", "-q", "main"], check=True)
-    return repo, sha
+    return repo, sha, alt_sha
 
 
 def _assert_dead(pid: int, timeout: float = 1.0) -> None:
@@ -39,8 +42,8 @@ def _assert_dead(pid: int, timeout: float = 1.0) -> None:
     pytest.fail(f"process {pid} is still alive")
 
 
-def test_grading_pass_fail_isolation_and_branch_ref(tmp_path: Path) -> None:
-    repo, sha = _make_repo(tmp_path)
+def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
+    repo, sha, alt_sha = _make_repo(tmp_path)
     sentinel = tmp_path / "check_ran"
     task = {
         "id": "t1",
@@ -66,27 +69,87 @@ def test_grading_pass_fail_isolation_and_branch_ref(tmp_path: Path) -> None:
     assert rec["cache_read_tokens"] == 2
     assert rec["dollars"] == pytest.approx(0.01)
     assert rec["killed"] is None
+    assert rec["check_rc"] == 0
+    assert rec["check_timed_out"] is False
     assert (repo / "data.txt").read_text() == "initial\n"
 
     sentinel.unlink()
     no_edit_tpl = f'{py} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
     rec_fail = run_trial("a", no_edit_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
     assert rec_fail["ok"] is False
+    assert rec_fail["check_rc"] == 1
     assert sentinel.exists()
 
     sentinel.unlink()
-    arm_fail_tpl = f'{py} -c "import json; print(json.dumps(dict(ok=False, dollars=0.01)))"'
+    arm_fail_tpl = (
+        f"{py} -c \"import json, sys; print('boom', file=sys.stderr); "
+        'print(json.dumps(dict(ok=False, dollars=0.01)))"'
+    )
     rec_arm_fail = run_trial("a", arm_fail_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
     assert rec_arm_fail["ok"] is False
+    assert rec_arm_fail["check_rc"] is None
+    assert "boom" in rec_arm_fail["stderr"]
     assert not sentinel.exists()
 
-    alt_task = task | {"ref": "alt", "check": '[ "$(cat data.txt)" = alt ]'}
+    alt_task = task | {"ref": alt_sha, "check": '[ "$(cat data.txt)" = alt ]'}
     rec_alt = run_trial("a", no_edit_tpl, alt_task, 0, max_dollars=1.0, max_seconds=10.0)
     assert rec_alt["ok"] is True
 
 
+def test_check_distinguishes_compile_error_test_failure_and_timeout(tmp_path: Path) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
+    py = shlex.quote(sys.executable)
+    ok_tpl = f'{py} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
+    base = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p"}
+
+    rec_compile = run_trial(
+        "a", ok_tpl, base | {"check": "echo 'compile error: syntax' >&2; exit 2"}, 0, 1.0, 5.0
+    )
+    assert rec_compile["ok"] is False
+    assert rec_compile["check_rc"] == 2
+    assert rec_compile["check_timed_out"] is False
+    assert "compile error: syntax" in rec_compile["check_output"]
+
+    rec_test = run_trial(
+        "a", ok_tpl, base | {"check": "echo 'FAIL: TestCase'; exit 1"}, 0, 1.0, 5.0
+    )
+    assert rec_test["ok"] is False
+    assert rec_test["check_rc"] == 1
+    assert rec_test["check_timed_out"] is False
+    assert "FAIL: TestCase" in rec_test["check_output"]
+
+    rec_to = run_trial(
+        "a",
+        ok_tpl,
+        base
+        | {"check": f"{py} -c \"import signal; print('hanging', flush=True); signal.pause()\""},
+        0,
+        1.0,
+        0.5,
+    )
+    assert rec_to["ok"] is False
+    assert rec_to["killed"] is None
+    assert rec_to["check_timed_out"] is True
+    assert rec_to["check_rc"] != 0
+    assert "hanging" in rec_to["check_output"]
+
+
+def test_template_handles_literal_braces(tmp_path: Path) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
+    py = shlex.quote(sys.executable)
+    task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "hi", "check": "true"}
+    tpl = (
+        f"""echo '{{' >/dev/null && {py} -c 'import json, sys; """
+        """payload = {"ok": True, "dollars": 0.01, "model": sys.argv[1]}; """
+        "print(json.dumps(payload))' {id}"
+    )
+    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=5.0)
+    assert rec["ok"] is True
+    assert rec["model"] == "t1"
+
+
 def test_wall_budget_kill_and_no_orphaned_children(tmp_path: Path) -> None:
-    repo, sha = _make_repo(tmp_path)
+    repo, sha, _ = _make_repo(tmp_path)
     pidfile = tmp_path / "grandchild.pid"
     arm_script = tmp_path / "stubborn.py"
     arm_script.write_text(
@@ -109,7 +172,7 @@ def test_wall_budget_kill_and_no_orphaned_children(tmp_path: Path) -> None:
 
 
 def test_normal_exit_kills_detached_background_children(tmp_path: Path) -> None:
-    repo, sha = _make_repo(tmp_path)
+    repo, sha, _ = _make_repo(tmp_path)
     child_pid = tmp_path / "detached.pid"
     grandchild_pid = tmp_path / "detached_grandchild.pid"
     arm_script = tmp_path / "leaker.py"
@@ -140,7 +203,7 @@ def test_normal_exit_kills_detached_background_children(tmp_path: Path) -> None:
 def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo, sha = _make_repo(tmp_path)
+    repo, sha, _ = _make_repo(tmp_path)
     pidfile = tmp_path / "inner_pi.pid"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -158,7 +221,7 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "empty_agent"))
     task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
-    tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi"
+    tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model m-pi"
     rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=1.5)
     assert rec["ok"] is False
     assert rec["killed"] == "wall"
@@ -168,24 +231,54 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     assert pidfile.exists()
     _assert_dead(int(pidfile.read_text()))
 
-
-def test_dollar_budget_kill_mid_run(tmp_path: Path) -> None:
-    repo, sha = _make_repo(tmp_path)
-    pidfile = tmp_path / "spender.pid"
-    arm_script = tmp_path / "spender.py"
-    arm_script.write_text(
+    claude_pid = tmp_path / "inner_claude.pid"
+    fake_claude = bin_dir / "claude"
+    fake_claude.write_text(
+        f"#!{sys.executable}\n"
         "import json, os, signal, sys\n"
         "from pathlib import Path\n"
-        "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
-        "print(json.dumps({'dollars': 0.02}), flush=True)\n"
-        "print(json.dumps({'dollars': 0.08}), flush=True)\n"
+        f"Path({str(claude_pid)!r}).write_text(str(os.getpid()))\n"
+        "def on_int(*_):\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'error_during_execution', 'total_cost_usd': 0.19, 'modelUsage': {'claude-opus-5-6': {'inputTokens': 200, 'cacheCreationInputTokens': 50, 'outputTokens': 30, 'cacheReadInputTokens': 400}}}), flush=True)\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGINT, on_int)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
         "signal.pause()\n"
     )
-    task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
-    tpl = (
-        f"{shlex.quote(sys.executable)} {shlex.quote(str(arm_script))} {shlex.quote(str(pidfile))}"
+    fake_claude.chmod(0o755)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_claude"))
+    cl_tpl = f"{shlex.quote(sys.executable)} -m eval.arms claude --model claude-opus-5-6"
+    rec_cl = run_trial("claude", cl_tpl, task, 0, max_dollars=1.75, max_seconds=1.0)
+    assert rec_cl["ok"] is False
+    assert rec_cl["killed"] == "wall"
+    assert rec_cl["model"] == "claude-opus-5-6"
+    assert rec_cl["dollars"] == pytest.approx(0.19)
+    assert rec_cl["input_tokens"] == 250
+    assert claude_pid.exists()
+    _assert_dead(int(claude_pid.read_text()))
+
+
+def test_dollar_budget_kill_mid_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
+    pidfile = tmp_path / "spender.pid"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_pi = bin_dir / "pi"
+    fake_pi.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, signal\n"
+        "from pathlib import Path\n"
+        f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
+        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'model': 'm-pi', 'stopReason': 'toolUse', 'usage': {'input': 10, 'output': 5, 'cacheRead': 0, 'cost': {'total': 0.03}}}}), flush=True)\n"
+        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'model': 'm-pi', 'stopReason': 'toolUse', 'usage': {'input': 20, 'output': 5, 'cacheRead': 0, 'cost': {'total': 0.05}}}}), flush=True)\n"
+        "signal.pause()\n"
     )
-    rec = run_trial("a", tpl, task, 0, max_dollars=0.05, max_seconds=10.0)
+    fake_pi.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "empty_agent"))
+    task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
+    tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model m-pi"
+    rec = run_trial("pi", tpl, task, 0, max_dollars=0.05, max_seconds=10.0)
     assert rec["ok"] is False
     assert rec["killed"] == "dollars"
     assert rec["dollars"] == pytest.approx(0.08)
@@ -193,8 +286,8 @@ def test_dollar_budget_kill_mid_run(tmp_path: Path) -> None:
     _assert_dead(int(pidfile.read_text()))
 
 
-def test_suite_dollar_and_wall_budgets(tmp_path: Path) -> None:
-    repo, sha = _make_repo(tmp_path)
+def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path) -> None:
+    repo, sha, _ = _make_repo(tmp_path)
     tasks = [
         {"id": f"t{i}", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
         for i in range(3)
@@ -205,27 +298,28 @@ def test_suite_dollar_and_wall_budgets(tmp_path: Path) -> None:
         tasks,
         {"a": spend_tpl, "b": spend_tpl},
         k=2,
-        run_dollars=0.5,
+        run_dollars=0.05,
         run_seconds=10.0,
-        suite_dollars=0.10,
+        suite_dollars=0.12,
         suite_seconds=60.0,
     )
     assert suite["stopped"] == "suite_dollars"
     assert suite["arms"] == {"a": spend_tpl, "b": spend_tpl}
-    assert len(suite["trials"]) == 3
-    assert [r["ok"] for r in suite["trials"]] == [True, True, False]
-    assert suite["trials"][2]["killed"] == "dollars"
-    assert suite["spent_dollars"] == pytest.approx(0.12)
+    assert len(suite["trials"]) == 2
+    assert all(r["ok"] and r["killed"] is None for r in suite["trials"])
+    assert len(suite["not_run"]) == 10
+    assert suite["spent_dollars"] == pytest.approx(0.08)
 
     slow_tpl = f'{py} -c "import json, time; time.sleep(0.4); print(json.dumps(dict(ok=True, dollars=0.01)))"'
     suite_w = run_suite(
         tasks,
         {"a": slow_tpl},
         k=2,
-        run_dollars=1.0,
+        run_dollars=0.05,
         run_seconds=5.0,
         suite_dollars=10.0,
         suite_seconds=0.5,
     )
     assert suite_w["stopped"] == "suite_seconds"
     assert len(suite_w["trials"]) < 6
+    assert len(suite_w["trials"]) + len(suite_w["not_run"]) == 6

@@ -8,28 +8,23 @@ MED = ("seconds", "input_tokens", "output_tokens", "cache_read_tokens", "dollars
 
 
 def pass_pow_k(outcomes, k):
-    if not outcomes:
+    vals = [v for v in outcomes.values() if len(v) >= k]
+    if not vals:
         return None
-    return sum(
-        math.comb(sum(v), k) / math.comb(len(v), k) if len(v) >= k else 0.0
-        for v in outcomes.values()
-    ) / len(outcomes)
+    return sum(math.comb(sum(v), k) / math.comb(len(v), k) for v in vals) / len(vals)
 
 
-def pair_flip(a, b):
-    shared = a.keys() & b.keys()
-    return sum(a[t] != b[t] for t in shared) / len(shared) if shared else None
-
-
-def rerun_flip_rate(runs):
+def flip_rate(runs, baseline=None):
+    pairs = (
+        ((a, b) for i, a in enumerate(runs) for b in runs[i + 1 :])
+        if baseline is None
+        else ((a, b) for a in runs for b in baseline)
+    )
     rates = [
-        r for i, a in enumerate(runs) for b in runs[i + 1 :] if (r := pair_flip(a, b)) is not None
+        sum(a[t] != b[t] for t in shared) / len(shared)
+        for a, b in pairs
+        if (shared := a.keys() & b.keys())
     ]
-    return sum(rates) / len(rates) if rates else None
-
-
-def arm_flip_rate(runs, baseline):
-    rates = [r for a in runs for b in baseline if (r := pair_flip(a, b)) is not None]
     return sum(rates) / len(rates) if rates else None
 
 
@@ -52,10 +47,13 @@ def summarize(suite, loc_path=None):
     base, rows = None, []
     for arm, cmd in arms.items():
         ts = [r for r in suite["trials"] if r["arm"] == arm]
+        graded = [r for r in ts if not r["killed"]]
         runs = [
-            run for i in range(k) if (run := {r["task"]: r["ok"] for r in ts if r["trial"] == i})
+            run
+            for i in range(k)
+            if (run := {r["task"]: bool(r["ok"]) for r in graded if r["trial"] == i})
         ]
-        outcomes = {t: [bool(r["ok"]) for r in ts if r["task"] == t] for t in task_ids}
+        outcomes = {t: [bool(r["ok"]) for r in graded if r["task"] == t] for t in task_ids}
         models = sorted({str(r["model"]) for r in ts if r.get("model")})
         rows.append(
             {
@@ -63,17 +61,19 @@ def summarize(suite, loc_path=None):
                 "command": cmd,
                 "model": ",".join(models) or None,
                 "trials": len(ts),
+                "graded": len(graded),
+                "killed": len(ts) - len(graded),
+                "not_run": k * len(task_ids) - len(ts),
                 "pass_1": pass_pow_k(outcomes, 1),
                 "pass_k": pass_pow_k(outcomes, k),
                 "incomplete_tasks": [t for t in task_ids if len(outcomes[t]) < k],
-                "flip_rate": None if base is None else arm_flip_rate(runs, base),
-                "rerun_flip_rate": rerun_flip_rate(runs),
+                "flip_rate": None if base is None else flip_rate(runs, base),
+                "rerun_flip_rate": flip_rate(runs),
                 **{
                     f"median_{m}": float(statistics.median(r[m] for r in ts)) if ts else 0.0
                     for m in MED
                 },
                 "total_dollars": round(sum(r["dollars"] for r in ts), 6),
-                "killed": sum(1 for r in ts if r["killed"]),
             }
         )
         if base is None:
@@ -98,16 +98,16 @@ def format_report(summary):
         return "-" if v is None else f"{v * 100:.1f}%"
 
     lines = [
-        f"| arm | model | pass^1 | pass^{k} | flip | rerun | med_s | med_in | med_out | med_cache | med_$ | total_$ |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| arm | model | pass^1 | pass^{k} | killed | not_run | flip | rerun | med_s | med_in | med_out | med_cache | med_$ | total_$ |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in summary["arms"]:
         lines.append(
             f"| {r['arm']} | {r['model'] or '-'} | {pct(r['pass_1'])} | {pct(r['pass_k'])}"
-            f" | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])} | {r['median_seconds']:.1f}s"
-            f" | {r['median_input_tokens']:.0f} | {r['median_output_tokens']:.0f}"
-            f" | {r['median_cache_read_tokens']:.0f} | ${r['median_dollars']:.4f}"
-            f" | ${r['total_dollars']:.4f} |"
+            f" | {r['killed']} | {r['not_run']} | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])}"
+            f" | {r['median_seconds']:.1f}s | {r['median_input_tokens']:.0f}"
+            f" | {r['median_output_tokens']:.0f} | {r['median_cache_read_tokens']:.0f}"
+            f" | ${r['median_dollars']:.4f} | ${r['total_dollars']:.4f} |"
         )
     parts = [
         f"suite: ${summary['spent_dollars']:.4f} in {summary['elapsed_seconds']:.1f}s (k={k}, tasks={summary['tasks']})",
@@ -117,7 +117,7 @@ def format_report(summary):
     lines.append(", ".join(parts))
     lines.extend(f"arm {r['arm']} ({r['model'] or '-'}): {r['command']}" for r in summary["arms"])
     lines.extend(
-        f"incomplete {r['arm']} (<{k} trials): {', '.join(r['incomplete_tasks'])}"
+        f"incomplete {r['arm']} (<{k} graded): {', '.join(r['incomplete_tasks'])}"
         for r in summary["arms"]
         if r["incomplete_tasks"]
     )
