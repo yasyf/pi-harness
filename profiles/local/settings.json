@@ -1,26 +1,27 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "cacheWarming": "streaming",
   "packages": [
-    "git:github.com/yasyf/cc-notes",
-    "git:github.com/yasyf/cc-context",
-    "git:github.com/yasyf/cc-unichat",
+    "git:github.com/yasyf/cc-notes@78d20a3fcad6",
+    "git:github.com/yasyf/cc-context@bb12f56f6e9f",
+    "git:github.com/yasyf/cc-unichat@321cff54f236",
     {
-      "source": "git:github.com/yasyf/cc-ui",
+      "source": "git:github.com/yasyf/cc-ui@b0cf807a1633",
       "extensions": [],
       "skills": ["skills/cc-ui"]
     },
     {
-      "source": "git:github.com/yasyf/captain-hook",
+      "source": "git:github.com/yasyf/captain-hook@ff8cbe8599b3",
       "skills": []
     },
     "git:github.com/yasyf/pi-harness",
-    "git:github.com/yasyf/cc-inbox",
+    "git:github.com/yasyf/cc-inbox@a7ec1b2ad51f",
     {
-      "source": "git:github.com/yasyf/cc-present",
+      "source": "git:github.com/yasyf/cc-present@72d038caec9e",
       "extensions": []
     },
     {
-      "source": "git:github.com/yasyf/cc-slack",
+      "source": "git:github.com/yasyf/cc-slack@a46deecded1c",
       "extensions": [],
       "skills": ["plugin/skills/slack"]
     },
