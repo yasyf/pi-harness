@@ -32,3 +32,17 @@ test("local never warms the cache while idle", () => {
   const file = join(PROFILES_DIR, "local", "settings.json");
   assert.notEqual(JSON.parse(readFileSync(file, "utf8")).cacheWarming, "idle");
 });
+
+test("remote selects captain-hook once with extensions unfiltered and skills excluded", () => {
+  const file = join(PROFILES_DIR, "remote", "settings.json");
+  const { packages } = JSON.parse(readFileSync(file, "utf8"));
+  const entries = packages.filter((pkg: string | { source: string }) => {
+    const source = typeof pkg === "string" ? pkg : pkg.source;
+    return /^git:github\.com\/yasyf\/captain-hook(?:@|$)/.test(source);
+  });
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assert.equal(typeof entry, "object");
+  assert.equal(entry.extensions, undefined);
+  assert.deepEqual(entry.skills, []);
+});
