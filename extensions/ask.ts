@@ -29,11 +29,11 @@ export default function askExtension(pi: ExtensionAPI): void {
     name: "ask",
     label: "Ask",
     description:
-      "Ask once for a decision the repo cannot settle; non-blocking, answer arrives as follow-up.",
-    promptSnippet: "Ask once for a real decision you cannot settle from the repo (non-blocking)",
+      "Ask once when a real requirement cannot be settled from the repo; non-blocking follow-up.",
+    promptSnippet: "Ask the user once when a requirement cannot be settled from the repo",
     promptGuidelines: [
-      "Only ask for a real decision you cannot settle from the repo; otherwise keep working.",
-      "Combine related unknowns into one ask call; never ask follow-up or clarifying chains.",
+      "Call ask once when a real requirement is missing from the repo instead of guessing.",
+      "Combine related unknowns into one ask call; keep working on settled parts, do not re-ask.",
       "After calling ask, continue independent work or end your turn to wait for the answer.",
     ],
     parameters: AskParams,
