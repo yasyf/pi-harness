@@ -1,0 +1,27 @@
+name: pi
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test tests/*.test.ts
+      - run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (!Array.isArray(pkg.pi?.extensions) || !pkg.pi.extensions.includes("./extensions/ask.ts")) {
+              throw new Error("package.json missing ./extensions/ask.ts");
+            }
+            for (const name of ["local", "remote", "orchestrator"]) {
+              JSON.parse(fs.readFileSync(`profiles/${name}/settings.json`, "utf8"));
+            }
+          '
