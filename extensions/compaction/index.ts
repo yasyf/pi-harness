@@ -526,11 +526,13 @@ export default function compactionExtension(pi: ExtensionAPI): void {
   let captured: AgentMessage[] | undefined;
   const softClearedIds = new Set<string>();
   let sealAsked = false;
+  let forkFailed = false;
   let lastCompactionTokens: number | undefined;
   const reset = () => {
     captured = undefined;
     softClearedIds.clear();
     sealAsked = false;
+    forkFailed = false;
     lastCompactionTokens = undefined;
   };
   pi.on("session_start", reset);
@@ -538,6 +540,7 @@ export default function compactionExtension(pi: ExtensionAPI): void {
   pi.on("session_compact", (_event, ctx) => {
     softClearedIds.clear();
     sealAsked = false;
+    forkFailed = false;
     lastCompactionTokens = ctx.getContextUsage()?.tokens ?? 0;
   });
   pi.registerTool({
@@ -615,7 +618,10 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const floor = model.contextWindow - reserve;
     if ((!(cfg?.enabled ?? def.enabled) && !asked) || floor <= 0) return;
     const used = ctx.getContextUsage()?.tokens;
-    if (used == null || (!asked && used < Math.floor(floor * FORK_START_SHARE))) return;
+    if (used == null) return;
+    const threshold = Math.floor(floor * FORK_START_SHARE);
+    if (used < threshold) forkFailed = false;
+    if (!asked && (used < threshold || forkFailed)) return;
     const room = model.contextWindow - used;
     if (room < Math.min(20_000, Math.floor(model.contextWindow * 0.15))) return;
     const rawOverhead = captured
@@ -636,12 +642,14 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     };
     const outcome = await runCompactionFork(draft, model, base, room, stream, reqOpts);
     if (!outcome.ok) {
+      if (used >= threshold) forkFailed = true;
       if (outcome.usage.totalTokens > 0) {
         const { provider, id } = model;
         pi.appendUsage({ kind: "compaction_fork", provider, model: id, usage: outcome.usage });
       }
       return;
     }
+    forkFailed = false;
     softClearedIds.clear();
     lastCompactionTokens = outcome.stats.windowAfter;
     const shouldContinue = toolResults.length > 0 || event.continue || event.context.canContinue;
