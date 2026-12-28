@@ -2,14 +2,18 @@
   "name": "pi-harness",
   "version": "0.1.0",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "extensions": ["./extensions"]
+    "extensions": [
+      "./extensions"
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "format:check": "prettier --check \"extensions/**/*.ts\""
+    "format:check": "prettier --check \"extensions/**/*.ts\" \"tests/**/*.ts\" \"profiles/**/*.json\" package.json"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",
