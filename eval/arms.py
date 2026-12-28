@@ -79,12 +79,14 @@ def parse_pi_jsonl(lines):
 
 
 def _rate(model):
-    return next((r for p, r in RATES.items() if model and p in model), None)
+    for p, r in RATES.items():
+        if model and p in model:
+            return r
+    raise KeyError(f"unknown model rate: {model!r}")
 
 
 def _cw_cost(model, u, kw):
-    if not (rate := _rate(model)):
-        return 0.0
+    rate = _rate(model)
     cw = int(u.get(kw, 0))
     cw1h = int(
         u.get("cacheCreationEphemeral1hInputTokens")
@@ -95,8 +97,7 @@ def _cw_cost(model, u, kw):
 
 
 def _price(model, u):
-    if not (rate := _rate(model)):
-        return 0.0
+    rate = _rate(model)
     other = sum(int(u.get(k, 0)) * c for k, c in zip(SNAKE, rate) if k != SNAKE[1]) / 1e6
     return other + _cw_cost(model, u, SNAKE[1])
 
@@ -117,7 +118,10 @@ def parse_claude_jsonl(lines):
     rows, (ki, kw, ko, kr) = (
         ([(u.get("canonicalModel") or m, u) for m, u in res["modelUsage"].items()], CAMEL)
         if res and res.get("modelUsage")
-        else ([(model, res.get("usage") or {})] if res else list(seen.values()), SNAKE)
+        else (
+            [(model, res["usage"])] if res and res.get("usage") else list(seen.values()),
+            SNAKE,
+        )
     )
     dollars = float(res.get("total_cost_usd", 0.0)) if res else sum(_price(m, u) for m, u in rows)
     totals = {

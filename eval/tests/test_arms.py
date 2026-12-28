@@ -188,13 +188,13 @@ def test_parse_claude_dedup_and_model_usage() -> None:
                 "is_error": False,
                 "total_cost_usd": 0.042,
                 "modelUsage": {
-                    "model-a": {
+                    "claude-opus-5-6": {
                         "inputTokens": 100,
                         "cacheCreationInputTokens": 20,
                         "outputTokens": 30,
                         "cacheReadInputTokens": 400,
                     },
-                    "model-b": {
+                    "claude-haiku-5-5": {
                         "inputTokens": 50,
                         "cacheCreationInputTokens": 5,
                         "outputTokens": 10,
@@ -213,7 +213,7 @@ def test_parse_claude_dedup_and_model_usage() -> None:
         "output_tokens": 40,
         "cache_read_tokens": 500,
         "cache_write_tokens": 25,
-        "cache_write_dollars": pytest.approx(0.0),
+        "cache_write_dollars": pytest.approx((20 * 5 + 5 * 0.125) / 1e6),
         "dollars": pytest.approx(0.042),
     }
 
@@ -333,6 +333,7 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
     }
 
     over = [
+        json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-6"}),
         json.dumps(
             {
                 "type": "result",
@@ -351,15 +352,68 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
     totals2, ok2, model2, killed2 = parse_claude_jsonl(over)
     assert ok2 is False
     assert killed2 == "dollars"
-    assert model2 is None
+    assert model2 == "claude-opus-5-6"
     assert totals2 == {
         "input_tokens": 100,
         "output_tokens": 25,
         "cache_read_tokens": 300,
         "cache_write_tokens": 20,
-        "cache_write_dollars": pytest.approx(0.0),
+        "cache_write_dollars": pytest.approx(20 * 5 / 1e6),
         "dollars": pytest.approx(0.12),
     }
+
+
+def test_parse_claude_unknown_model_raises() -> None:
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": False,
+                        "total_cost_usd": 0.05,
+                        "modelUsage": {
+                            "claude-unknown-9": {
+                                "inputTokens": 100,
+                                "cacheCreationInputTokens": 20,
+                                "outputTokens": 10,
+                                "cacheReadInputTokens": 0,
+                            }
+                        },
+                    }
+                )
+            ]
+        )
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "result",
+                        "subtype": "error_max_budget_usd",
+                        "is_error": False,
+                        "total_cost_usd": 0.12,
+                        "usage": {"input_tokens": 80, "cache_creation_input_tokens": 20},
+                    }
+                )
+            ]
+        )
+    with pytest.raises(KeyError):
+        parse_claude_jsonl(
+            [
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "message": {
+                            "id": "m1",
+                            "model": "claude-unknown-9",
+                            "usage": {"input_tokens": 100, "output_tokens": 10},
+                        },
+                    }
+                )
+            ]
+        )
 
 
 def test_run_pi_live_dollar_kill_model_pin_and_profile(
