@@ -6,8 +6,6 @@ import { fileURLToPath } from "node:url";
 
 const PROFILES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "profiles");
 const OWN_REPO = "git:github.com/yasyf/pi-harness";
-const CAPTAIN_HOOK_REMOTE =
-  "git:github.com/yasyf/captain-hook@7333fd9867def5d2e802de341a489ffd8dd5304a";
 
 test("every profile pins each package source to a sha, tag or version", () => {
   for (const name of readdirSync(PROFILES_DIR)) {
@@ -35,15 +33,16 @@ test("local never warms the cache while idle", () => {
   assert.notEqual(JSON.parse(readFileSync(file, "utf8")).cacheWarming, "idle");
 });
 
-test("remote selects captain-hook once without excluding extensions", () => {
+test("remote selects captain-hook once with extensions unfiltered and skills excluded", () => {
   const file = join(PROFILES_DIR, "remote", "settings.json");
   const { packages } = JSON.parse(readFileSync(file, "utf8"));
-  const entries = packages.filter((pkg: string | { source: string; extensions?: unknown }) => {
+  const entries = packages.filter((pkg: string | { source: string }) => {
     const source = typeof pkg === "string" ? pkg : pkg.source;
     return /^git:github\.com\/yasyf\/captain-hook(?:@|$)/.test(source);
   });
   assert.equal(entries.length, 1);
   const [entry] = entries;
-  assert.equal(typeof entry === "string" ? entry : entry.source, CAPTAIN_HOOK_REMOTE);
-  if (typeof entry !== "string") assert.equal(entry.extensions, undefined);
+  assert.equal(typeof entry, "object");
+  assert.equal(entry.extensions, undefined);
+  assert.deepEqual(entry.skills, []);
 });
