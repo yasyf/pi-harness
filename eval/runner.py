@@ -176,16 +176,8 @@ def stream_active_seconds(lines, elapsed, end_ts=None):
     return _merge_seconds(segs)
 
 
-def _slug(s):
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)) or "_"
-
-
-def _run_dir(run_dir):
-    return Path(run_dir if run_dir is not None else tempfile.mkdtemp(prefix="eval-run-")).resolve()
-
-
-def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None):
-    trial_dir = _run_dir(run_dir) / "trials" / _slug(arm) / _slug(task["id"]) / str(trial)
+def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir):
+    trial_dir = Path(run_dir).resolve() / "trials" / arm / task["id"] / str(trial)
     trial_dir.mkdir(parents=True, exist_ok=True)
     stream_path = trial_dir / "stream.jsonl"
     stderr_path = trial_dir / "stderr.log"
@@ -196,7 +188,6 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
             "cwd": str(workdir),
             "max_dollars": f"{max_dollars:.6g}",
             "max_seconds": f"{max_seconds:.6g}",
-            "stream_path": str(stream_path),
         }
         py_path = os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), ROOT)))
         env = (
@@ -207,23 +198,14 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
             r"\{(" + "|".join(map(re.escape, quoted)) + r")\}", lambda m: quoted[m[1]], template
         )
         lines = []
-        with stderr_path.open("w", encoding="utf-8") as err_f:
-            rc, elapsed, timed_out, stderr = exec_stream(
-                ["sh", "-c", cmd_str],
-                max_seconds,
-                lines.append,
-                cwd=workdir,
-                env=env,
-                grace=2.0,
-                on_err=lambda c: print(c, end="", file=err_f, flush=True),
-            )
-        end_ts = time.time()
-        if not stream_path.exists():
-            stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        secs = round(elapsed, 3)
-        active = stream_active_seconds(
-            stream_path.read_text(encoding="utf-8").splitlines(), elapsed, end_ts
+        rc, elapsed, timed_out, stderr = exec_stream(
+            ["sh", "-c", cmd_str], max_seconds, lines.append, cwd=workdir, env=env, grace=2.0
         )
+        end_ts = time.time()
+        stream_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        stderr_path.write_text(stderr, encoding="utf-8")
+        secs = round(elapsed, 3)
+        active = stream_active_seconds(lines, elapsed, end_ts)
         active_s = None if active is None else round(min(secs, max(0.0, active)), 3)
         idle_s = None if active_s is None else round(secs - active_s, 3)
         result = {}
@@ -248,7 +230,7 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
         return {
             "arm": arm,
             "command": template,
-            "arm_command": result.get("command") or cmd_str,
+            "arm_command": cmd_str,
             "model": result.get("model"),
             "task": task["id"],
             "trial": trial,
@@ -269,9 +251,11 @@ def run_trial(arm, template, task, trial, max_dollars, max_seconds, run_dir=None
         }
 
 
-def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_seconds, run_dir=None):
-    base = _run_dir(run_dir)
+def run_suite(tasks, arms, k, caps, run_dir):
+    base = Path(run_dir).resolve()
     base.mkdir(parents=True, exist_ok=True)
+    run_d, run_s = caps["run_dollars"], caps["run_seconds"]
+    suite_d, suite_s = caps["suite_dollars"], caps["suite_seconds"]
     start, spent, trials, not_run, stopped = time.monotonic(), 0.0, [], [], None
     items, n = list(arms.items()), len(arms)
     schedule = [
@@ -281,23 +265,18 @@ def run_suite(tasks, arms, k, run_dollars, run_seconds, suite_dollars, suite_sec
         for j in range(n)
     ]
     for idx, (i, task, arm, tpl) in enumerate(schedule):
-        rem_d, rem_s = suite_dollars - spent, suite_seconds - (time.monotonic() - start)
-        if round(rem_d, 6) < run_dollars or rem_s < run_seconds:
-            stopped = "suite_dollars" if round(rem_d, 6) < run_dollars else "suite_seconds"
+        rem_d, rem_s = suite_d - spent, suite_s - (time.monotonic() - start)
+        if round(rem_d, 6) < run_d or rem_s < run_s:
+            stopped = "suite_dollars" if round(rem_d, 6) < run_d else "suite_seconds"
             not_run = [{"arm": a, "task": t["id"], "trial": j} for j, t, a, _ in schedule[idx:]]
             break
-        rec = run_trial(arm, tpl, task, i, run_dollars, run_seconds, run_dir=base)
+        rec = run_trial(arm, tpl, task, i, run_d, run_s, base)
         spent += rec["dollars"]
         trials.append(rec)
     return {
         "k": k,
         "run_dir": str(base),
-        "caps": {
-            "run_dollars": run_dollars,
-            "run_seconds": run_seconds,
-            "suite_dollars": suite_dollars,
-            "suite_seconds": suite_seconds,
-        },
+        "caps": dict(caps),
         "arms": dict(arms),
         "tasks": [t["id"] for t in tasks],
         "trials": trials,

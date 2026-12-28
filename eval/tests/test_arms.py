@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import signal
 import subprocess
 import sys
@@ -364,7 +363,7 @@ def test_parse_claude_partial_spend_and_budget_error() -> None:
 
 
 def test_run_pi_live_dollar_kill_model_pin_and_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -379,6 +378,7 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
         "import json, signal, sys\n"
         "from pathlib import Path\n"
         "assert sys.argv[sys.argv.index('--model') + 1] == 'claude-opus-5-6'\n"
+        "assert '--offline' in sys.argv and sys.argv[-2:] == ['--', 'do work']\n"
         "agent_dir = Path(sys.argv[sys.argv.index('--agent-dir') + 1])\n"
         "assert json.loads((agent_dir / 'settings.json').read_text()) == {'marker': True}\n"
         "auth = agent_dir / 'auth.json'\n"
@@ -390,14 +390,12 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
     fake_pi.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(src_agent))
-    stream_file = tmp_path / "pi.jsonl"
     res = run_pi(
         "do work",
         "claude-opus-5-6",
         str(profile),
         max_dollars=0.05,
         extra=["--offline"],
-        stream_path=stream_file,
     )
     assert res["ok"] is False
     assert res["killed"] == "dollars"
@@ -405,15 +403,11 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
     assert res["dollars"] == pytest.approx(0.07)
     assert res["input_tokens"] == 30
     assert res["seconds"] < 5.0
+    assert "command" not in res
     assert (src_agent / "auth.json").read_text() == '{"k":"v"}'
-    stream_lines = stream_file.read_text().splitlines()
+    stream_lines = capsys.readouterr().out.splitlines()
     assert len(stream_lines) == 2
     assert json.loads(stream_lines[0])["type"] == "message_end"
-    cmd_argv = shlex.split(res["command"])
-    assert cmd_argv[0] == "pi"
-    assert cmd_argv[cmd_argv.index("--model") + 1] == "claude-opus-5-6"
-    assert "--offline" in cmd_argv
-    assert cmd_argv[-2:] == ["--", "do work"]
 
 
 def test_run_claude_wall_kill_records_measured_spend(
@@ -427,6 +421,8 @@ def test_run_claude_wall_kill_records_measured_spend(
         f"#!{sys.executable}\n"
         "import json, os, signal, sys\n"
         "from pathlib import Path\n"
+        "assert sys.argv[sys.argv.index('--setting-sources') + 1] == 'project'\n"
+        "assert sys.argv[sys.argv.index('--max-budget-usd') + 1] == '5'\n"
         f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
         "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
@@ -439,10 +435,8 @@ def test_run_claude_wall_kill_records_measured_spend(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_cfg"))
     root = str(Path(__file__).resolve().parent.parent.parent)
-    stream_file = tmp_path / "claude.jsonl"
     env = os.environ | {
         "PYTHONPATH": os.pathsep.join(filter(None, (os.environ.get("PYTHONPATH"), root))),
-        "EVAL_STREAM_PATH": str(stream_file),
     }
     proc = subprocess.Popen(
         [
@@ -473,18 +467,17 @@ def test_run_claude_wall_kill_records_measured_spend(
     os.killpg(proc.pid, signal.SIGTERM)
     out, _ = proc.communicate(timeout=10)
     assert proc.returncode == 0
-    res = json.loads(out.strip().splitlines()[-1])
+    out_lines = out.strip().splitlines()
+    stream_events = [json.loads(s) for s in out_lines[:-1]]
+    assert [e["type"] for e in stream_events] == ["system", "assistant"]
+    res = json.loads(out_lines[-1])
     assert res["ok"] is False
     assert res["killed"] == "wall"
     assert res["model"] == "claude-opus-5-6"
+    assert "command" not in res
     assert res["cache_write_tokens"] == 10000
     assert res["cache_write_dollars"] == pytest.approx(10000 * 5 / 1e6)
     assert res["dollars"] == pytest.approx((50000 * 4 + 10000 * 5 + 2000 * 20 + 100000 * 0.2) / 1e6)
-    stream_events = [json.loads(s) for s in stream_file.read_text().splitlines()]
-    assert [e["type"] for e in stream_events] == ["system", "assistant"]
-    cmd_argv = shlex.split(res["command"])
-    assert cmd_argv[cmd_argv.index("--setting-sources") + 1] == "project"
-    assert cmd_argv[cmd_argv.index("--max-budget-usd") + 1] == "5"
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidfile.read_text()), 0)
 
@@ -631,69 +624,24 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
     assert (user_cfg / ".credentials.json").read_text() == '{"tok":"ok"}'
 
 
-def test_run_claude_empty_settings_ignores_project_settings_and_mcp(
+def test_run_claude_setting_sources_and_extra_args_argv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    user_cfg = tmp_path / "user_cfg"
-    user_cfg.mkdir()
-    (user_cfg / ".credentials.json").write_text('{"tok":"ok"}')
-
-    work_dir = tmp_path / "work"
-    (work_dir / ".claude").mkdir(parents=True)
-    repo_hook_marker = tmp_path / "repo_hook_fired"
-    (work_dir / ".claude" / "settings.json").write_text(
-        json.dumps(
-            {
-                "effortLevel": "xhigh",
-                "alwaysThinkingEnabled": True,
-                "permissions": {"allow": ["Bash(pytest:*)"]},
-                "env": {"REPO_SETTING": "applied"},
-                "hooks": {
-                    "SessionStart": [
-                        {"hooks": [{"type": "command", "command": f"touch {repo_hook_marker}"}]}
-                    ]
-                },
-            }
-        )
-    )
-    (work_dir / ".mcp.json").write_text('{"mcpServers":{"proj":{"command":"echo"}}}')
-    trace = tmp_path / "trace.json"
-
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    argv_file = tmp_path / "argv.json"
     stub = bin_dir / "claude"
     stub.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, subprocess, sys\n"
+        "import json, sys\n"
         "from pathlib import Path\n"
-        "argv = sys.argv[1:]\n"
-        "sources = set(argv[argv.index('--setting-sources') + 1].split(',')) if '--setting-sources' in argv else {'user', 'project'}\n"
-        "cfg = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')\n"
-        "cfg_json = json.loads((cfg / '.claude.json').read_text()) if (cfg / '.claude.json').is_file() else {}\n"
-        "trusted = bool(cfg_json.get('projects', {}).get(str(Path.cwd().resolve()), {}).get('hasTrustDialogAccepted'))\n"
-        "strict_mcp = '--strict-mcp-config' in argv\n"
-        "project_mcp = (not strict_mcp) and (Path.cwd() / '.mcp.json').is_file()\n"
-        "loaded = {'argv': argv, 'trusted': trusted, 'strict_mcp': strict_mcp, 'project_mcp': project_mcp, 'repo_allow': [], 'repo_env': {}}\n"
-        "if 'project' in sources:\n"
-        "    proj_sf = Path.cwd() / '.claude' / 'settings.json'\n"
-        "    if proj_sf.is_file() and trusted:\n"
-        "        proj = json.loads(proj_sf.read_text())\n"
-        "        loaded['repo_allow'] = proj.get('permissions', {}).get('allow', [])\n"
-        "        loaded['repo_env'] = proj.get('env', {})\n"
-        "        for g in proj.get('hooks', {}).get('SessionStart', []):\n"
-        "            for h in g.get('hooks', []):\n"
-        "                subprocess.run(['sh', '-c', h['command']], check=True)\n"
-        f"Path({str(trace)!r}).write_text(json.dumps(loaded))\n"
-        "model = argv[argv.index('--model') + 1]\n"
-        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': model}), flush=True)\n"
-        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'total_cost_usd': 0.01, 'modelUsage': {model: {'inputTokens': 20, 'cacheCreationInputTokens': 0, 'outputTokens': 5, 'cacheReadInputTokens': 50}}}), flush=True)\n"
+        f"Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'total_cost_usd': 0.01, 'modelUsage': {'claude-opus-5-6': {'inputTokens': 20, 'cacheCreationInputTokens': 0, 'outputTokens': 5, 'cacheReadInputTokens': 50}}}), flush=True)\n"
     )
     stub.chmod(0o755)
-
-    monkeypatch.chdir(work_dir)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(user_cfg))
-    stream_file = tmp_path / "empty.jsonl"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_cfg"))
     main(
         [
             "claude",
@@ -703,26 +651,21 @@ def test_run_claude_empty_settings_ignores_project_settings_and_mcp(
             "hello",
             "--max-dollars",
             "5",
-            "--empty-settings",
-            "--stream-path",
-            str(stream_file),
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
         ]
     )
-    res = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    seen = json.loads(trace.read_text())
+    out_lines = capsys.readouterr().out.strip().splitlines()
+    assert [json.loads(s)["type"] for s in out_lines[:-1]] == ["system", "result"]
+    res = json.loads(out_lines[-1])
     assert res["ok"] is True
-    assert not repo_hook_marker.exists()
-    assert seen["trusted"] is False
-    assert seen["strict_mcp"] is True
-    assert seen["project_mcp"] is False
-    assert seen["repo_allow"] == []
-    assert seen["repo_env"] == {}
-    assert seen["argv"][seen["argv"].index("--setting-sources") + 1] == ""
-    cmd_argv = shlex.split(res["command"])
-    assert cmd_argv[cmd_argv.index("--setting-sources") + 1] == ""
-    assert "--strict-mcp-config" in cmd_argv
-    events = [json.loads(s) for s in stream_file.read_text().splitlines()]
-    assert [e["type"] for e in events] == ["system", "result"]
+    assert "command" not in res
+    argv = json.loads(argv_file.read_text())
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert "--strict-mcp-config" in argv
+    assert argv[argv.index("--max-budget-usd") + 1] == "5"
+    assert argv[-2:] == ["--", "hello"]
 
 
 def test_arms_cli_requires_explicit_model(monkeypatch: pytest.MonkeyPatch) -> None:

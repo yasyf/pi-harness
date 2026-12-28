@@ -17,13 +17,13 @@ A JSON array of `{id, repo, ref, prompt, check}` objects, stored in the caller's
 
 ### Arms
 
-An arm is a shell command template that runs one task in `{cwd}` and prints one JSON result line with `{ok, seconds, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_dollars, dollars, model}` (plus optional `command`). Placeholders `{id}`, `{repo}`, `{ref}`, `{prompt}`, `{cwd}`, `{max_dollars}`, `{max_seconds}`, and `{stream_path}` are shell-quoted; other `{...}` text is passed through verbatim.
+An arm is a shell command template that runs one task in `{cwd}` and prints one JSON result line with `{ok, seconds, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_dollars, dollars, model}`. Placeholders `{id}`, `{repo}`, `{ref}`, `{prompt}`, `{cwd}`, `{max_dollars}`, and `{max_seconds}` are shell-quoted; other `{...}` text is passed through verbatim.
 
 Built-in arms (`python3 -m eval.arms pi|claude`):
 
-- Both require an explicit `--model` (or `EVAL_MODEL`) so compared arms pin the same model and record it per trial, and write their raw JSONL event stream to `--stream-path` (`EVAL_STREAM_PATH`).
+- Both require an explicit `--model` (or `EVAL_MODEL`) so compared arms pin the same model and record it per trial, and echo their raw JSONL event stream to stdout before the final result line.
 - `pi` runs in a fresh `--agent-dir` with only `settings.json` (from `--profile`, or `{}`) and `auth.json`.
-- `claude` runs in a fresh `CLAUDE_CONFIG_DIR` with `--setting-sources project` and the trial workspace marked trusted in `.claude.json`, dropping user config (`~/.claude`, user hooks, user plugins, user MCPs) while applying repo `.claude/settings.json`, `CLAUDE.md`, and `AGENTS.md`. Pass `--empty-settings` to run with `--setting-sources ""` and `--strict-mcp-config` without trusting the workspace, ignoring repo project settings and MCP configs for a harness-only comparison.
+- `claude` runs in a fresh `CLAUDE_CONFIG_DIR` with `--setting-sources project` (configurable via `--setting-sources`) and the trial workspace marked trusted in `.claude.json`, dropping user config (`~/.claude`, user hooks, user plugins, user MCPs) while applying repo `.claude/settings.json`, `CLAUDE.md`, and `AGENTS.md`. Pass `--setting-sources '' --strict-mcp-config` to ignore repo project settings and MCP configs for a harness-only comparison.
 
 ### Budgets and reporting
 
@@ -38,7 +38,7 @@ python3 -m eval \
   --tasks tasks.json \
   --arm "pi-default=python3 -m eval.arms pi --model claude-opus-5-6" \
   --arm "claude=python3 -m eval.arms claude --model claude-opus-5-6" \
-  --arm "claude-empty=python3 -m eval.arms claude --model claude-opus-5-6 --empty-settings" \
+  --arm "claude-empty=python3 -m eval.arms claude --model claude-opus-5-6 --setting-sources '' --strict-mcp-config" \
   -k 2 \
   --run-dollars 5 \
   --run-seconds 1200 \

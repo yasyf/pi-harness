@@ -47,6 +47,7 @@ def _assert_dead(pid: int, timeout: float = 1.0) -> None:
 
 def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
     repo, sha, alt_sha = _make_repo(tmp_path)
+    run_dir = tmp_path / "run"
     sentinel = tmp_path / "check_ran"
     task = {
         "id": "t1",
@@ -60,10 +61,11 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
         f'{py} -c "import json, os; from pathlib import Path; '
         "assert 'EVAL_CHECK' not in os.environ; "
         "assert 'EVAL_CALLER_CWD' not in os.environ; "
+        "assert 'EVAL_STREAM_PATH' not in os.environ; "
         "Path('data.txt').write_text('fixed\\n'); "
         "print(json.dumps(dict(ok=True, model='m-test', seconds=0.1, input_tokens=10, output_tokens=5, cache_read_tokens=2, dollars=0.01)))\""
     )
-    rec = run_trial("a", pass_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec = run_trial("a", pass_tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir)
     assert rec["ok"] is True
     assert rec["command"] == pass_tpl
     assert rec["model"] == "m-test"
@@ -78,7 +80,9 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
 
     sentinel.unlink()
     no_edit_tpl = f'{py} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
-    rec_fail = run_trial("a", no_edit_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec_fail = run_trial(
+        "a", no_edit_tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir
+    )
     assert rec_fail["ok"] is False
     assert rec_fail["check_rc"] == 1
     assert sentinel.exists()
@@ -88,7 +92,9 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
         f"{py} -c \"import json, sys; print('boom', file=sys.stderr); "
         'print(json.dumps(dict(ok=False, dollars=0.01)))"'
     )
-    rec_arm_fail = run_trial("a", arm_fail_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec_arm_fail = run_trial(
+        "a", arm_fail_tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir
+    )
     assert rec_arm_fail["ok"] is False
     assert rec_arm_fail["check_rc"] is None
     assert "boom" in rec_arm_fail["stderr"]
@@ -97,18 +103,27 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
     assert not sentinel.exists()
 
     alt_task = task | {"ref": alt_sha, "check": '[ "$(cat data.txt)" = alt ]'}
-    rec_alt = run_trial("a", no_edit_tpl, alt_task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec_alt = run_trial(
+        "a", no_edit_tpl, alt_task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir
+    )
     assert rec_alt["ok"] is True
 
 
 def test_check_distinguishes_compile_error_test_failure_and_timeout(tmp_path: Path) -> None:
     repo, sha, _ = _make_repo(tmp_path)
+    run_dir = tmp_path / "run"
     py = shlex.quote(sys.executable)
     ok_tpl = f'{py} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
     base = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p"}
 
     rec_compile = run_trial(
-        "a", ok_tpl, base | {"check": "echo 'compile error: syntax' >&2; exit 2"}, 0, 1.0, 5.0
+        "a",
+        ok_tpl,
+        base | {"check": "echo 'compile error: syntax' >&2; exit 2"},
+        0,
+        1.0,
+        5.0,
+        run_dir,
     )
     assert rec_compile["ok"] is False
     assert rec_compile["check_rc"] == 2
@@ -116,7 +131,7 @@ def test_check_distinguishes_compile_error_test_failure_and_timeout(tmp_path: Pa
     assert "compile error: syntax" in rec_compile["check_output"]
 
     rec_test = run_trial(
-        "a", ok_tpl, base | {"check": "echo 'FAIL: TestCase'; exit 1"}, 0, 1.0, 5.0
+        "a", ok_tpl, base | {"check": "echo 'FAIL: TestCase'; exit 1"}, 0, 1.0, 5.0, run_dir
     )
     assert rec_test["ok"] is False
     assert rec_test["check_rc"] == 1
@@ -131,6 +146,7 @@ def test_check_distinguishes_compile_error_test_failure_and_timeout(tmp_path: Pa
         0,
         1.0,
         0.5,
+        run_dir,
     )
     assert rec_to["ok"] is False
     assert rec_to["killed"] is None
@@ -148,7 +164,7 @@ def test_template_handles_literal_braces(tmp_path: Path) -> None:
         """payload = {"ok": True, "dollars": 0.01, "model": sys.argv[1]}; """
         "print(json.dumps(payload))' {id}"
     )
-    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=5.0)
+    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=5.0, run_dir=tmp_path / "run")
     assert rec["ok"] is True
     assert rec["model"] == "t1"
 
@@ -169,7 +185,7 @@ def test_wall_budget_kill_and_no_orphaned_children(tmp_path: Path) -> None:
     tpl = (
         f"{shlex.quote(sys.executable)} {shlex.quote(str(arm_script))} {shlex.quote(str(pidfile))}"
     )
-    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=0.8)
+    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=0.8, run_dir=tmp_path / "run")
     assert rec["ok"] is False
     assert rec["killed"] == "wall"
     assert pidfile.exists()
@@ -198,7 +214,7 @@ def test_normal_exit_kills_detached_background_children(tmp_path: Path) -> None:
     )
     task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
     tpl = f"{shlex.quote(sys.executable)} {shlex.quote(str(arm_script))} {shlex.quote(str(child_pid))} {shlex.quote(str(grandchild_pid))}"
-    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=5.0)
+    rec = run_trial("a", tpl, task, 0, max_dollars=1.0, max_seconds=5.0, run_dir=tmp_path / "run")
     assert rec["ok"] is True
     assert child_pid.exists() and grandchild_pid.exists()
     _assert_dead(int(child_pid.read_text()))
@@ -237,7 +253,7 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     assert Path(rec["stream_path"]).is_relative_to(run_dir)
     assert Path(rec["stderr_path"]).is_relative_to(run_dir)
     assert json.loads(Path(rec["stream_path"]).read_text().splitlines()[0])["type"] == "message_end"
-    assert shlex.split(rec["arm_command"])[0] == "pi"
+    assert rec["arm_command"] == tpl
     assert pidfile.exists()
     _assert_dead(int(pidfile.read_text()))
 
@@ -265,18 +281,18 @@ def test_nested_arm_sigterm_kills_inner_pgid_and_preserves_partial_spend(
     assert rec_cl["dollars"] == pytest.approx(0.19)
     assert rec_cl["input_tokens"] == 250
     cl_events = [json.loads(s) for s in Path(rec_cl["stream_path"]).read_text().splitlines()]
-    assert [e["type"] for e in cl_events] == ["system", "result"]
+    assert [e["type"] for e in cl_events[:-1]] == ["system", "result"]
+    assert cl_events[-1]["dollars"] == pytest.approx(0.19)
     assert Path(rec_cl["stream_path"]).is_relative_to(run_dir)
     assert Path(rec_cl["stderr_path"]).is_relative_to(run_dir)
-    cl_argv = shlex.split(rec_cl["arm_command"])
-    assert cl_argv[0] == "claude"
-    assert cl_argv[cl_argv.index("--setting-sources") + 1] == "project"
+    assert rec_cl["arm_command"] == cl_tpl
     assert claude_pid.exists()
     _assert_dead(int(claude_pid.read_text()))
 
 
 def test_dollar_budget_kill_mid_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, sha, _ = _make_repo(tmp_path)
+    run_dir = tmp_path / "run"
     pidfile = tmp_path / "spender.pid"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -295,7 +311,7 @@ def test_dollar_budget_kill_mid_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "empty_agent"))
     task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
     tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model m-pi"
-    rec = run_trial("pi", tpl, task, 0, max_dollars=0.05, max_seconds=10.0)
+    rec = run_trial("pi", tpl, task, 0, max_dollars=0.05, max_seconds=10.0, run_dir=run_dir)
     assert rec["ok"] is False
     assert rec["killed"] == "dollars"
     assert rec["dollars"] == pytest.approx(0.08)
@@ -303,7 +319,9 @@ def test_dollar_budget_kill_mid_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _assert_dead(int(pidfile.read_text()))
 
     overshoot = f'{shlex.quote(sys.executable)} -c "import json; print(json.dumps(dict(ok=True, dollars=0.06)))"'
-    rec_over = run_trial("custom", overshoot, task, 0, max_dollars=0.05, max_seconds=10.0)
+    rec_over = run_trial(
+        "custom", overshoot, task, 0, max_dollars=0.05, max_seconds=10.0, run_dir=run_dir
+    )
     assert rec_over["ok"] is False
     assert rec_over["killed"] == "dollars"
     assert rec_over["check_rc"] is None
@@ -321,10 +339,13 @@ def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path
         tasks,
         {"a": spend_tpl, "b": spend_tpl},
         k=2,
-        run_dollars=0.05,
-        run_seconds=10.0,
-        suite_dollars=0.12,
-        suite_seconds=60.0,
+        caps={
+            "run_dollars": 0.05,
+            "run_seconds": 10.0,
+            "suite_dollars": 0.12,
+            "suite_seconds": 60.0,
+        },
+        run_dir=tmp_path / "run_d",
     )
     assert suite["stopped"] == "suite_dollars"
     assert suite["arms"] == {"a": spend_tpl, "b": spend_tpl}
@@ -338,10 +359,13 @@ def test_suite_stops_before_underfunded_trial_and_reports_not_run(tmp_path: Path
         tasks,
         {"a": slow_tpl},
         k=2,
-        run_dollars=0.05,
-        run_seconds=3.0,
-        suite_dollars=10.0,
-        suite_seconds=3.6,
+        caps={
+            "run_dollars": 0.05,
+            "run_seconds": 3.0,
+            "suite_dollars": 10.0,
+            "suite_seconds": 3.6,
+        },
+        run_dir=tmp_path / "run_s",
     )
     assert suite_w["stopped"] == "suite_seconds"
     assert len(suite_w["trials"]) == 1
@@ -361,6 +385,10 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
     fake_claude.write_text(
         f"#!{sys.executable}\n"
         "import json, sys\n"
+        "assert sys.argv[sys.argv.index('--setting-sources') + 1] == ''\n"
+        "assert '--strict-mcp-config' in sys.argv\n"
+        "assert sys.argv[sys.argv.index('--max-budget-usd') + 1] == '5'\n"
+        "assert sys.argv[-2:] == ['--', 'fix data.txt']\n"
         "print('claude-stderr-line', file=sys.stderr, flush=True)\n"
         "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
         "print(json.dumps({'type': 'assistant', 'message': {'id': 'm1', 'model': 'claude-opus-5-6', 'content': [{'type': 'tool_use', 'name': 'Read'}], 'usage': {'input_tokens': 10, 'output_tokens': 4}}}), flush=True)\n"
@@ -377,7 +405,9 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
         )
     )
     py = shlex.quote(sys.executable)
-    claude_tpl = f"{py} -m eval.arms claude --model claude-opus-5-6 --empty-settings"
+    claude_tpl = (
+        f"{py} -m eval.arms claude --model claude-opus-5-6 --setting-sources '' --strict-mcp-config"
+    )
     custom_tpl = (
         f"{py} -c \"import json, sys; print('custom-err', file=sys.stderr); "
         'print(json.dumps(dict(ok=True, model=sys.argv[1], dollars=0.01)))" {id}'
@@ -417,28 +447,21 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
         "suite_seconds": 300.0,
     }
     assert report["suite"]["caps"] == expected_caps
-    assert report["summary"]["caps"] == expected_caps
     assert report["suite"]["run_dir"] == str(run_dir)
-    assert report["summary"]["run_dir"] == str(run_dir)
+    assert "caps" not in report["summary"]
+    assert "run_dir" not in report["summary"]
     assert report["suite"]["arms"] == {"claude-empty": claude_tpl, "custom": custom_tpl}
 
     claude_trial, custom_trial = report["suite"]["trials"]
     assert claude_trial["command"] == claude_tpl
-    cl_argv = shlex.split(claude_trial["arm_command"])
-    assert cl_argv[0] == "claude"
-    assert cl_argv[cl_argv.index("--setting-sources") + 1] == ""
-    assert "--strict-mcp-config" in cl_argv
-    assert cl_argv[cl_argv.index("--max-budget-usd") + 1] == "5"
-    assert cl_argv[-2:] == ["--", "fix data.txt"]
+    assert claude_trial["arm_command"] == claude_tpl
     cl_stream = Path(claude_trial["stream_path"])
     cl_stderr = Path(claude_trial["stderr_path"])
     assert cl_stream.is_relative_to(run_dir)
     assert cl_stderr.is_relative_to(run_dir)
-    assert [json.loads(s)["type"] for s in cl_stream.read_text().splitlines()] == [
-        "system",
-        "assistant",
-        "result",
-    ]
+    cl_events = [json.loads(s) for s in cl_stream.read_text().splitlines()]
+    assert [e["type"] for e in cl_events[:-1]] == ["system", "assistant", "result"]
+    assert cl_events[-1]["dollars"] == pytest.approx(0.02)
     assert "claude-stderr-line" in cl_stderr.read_text()
 
     assert custom_trial["command"] == custom_tpl
@@ -447,32 +470,27 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
     assert json.loads(Path(custom_trial["stream_path"]).read_text().strip())["model"] == "t1"
     assert "custom-err" in Path(custom_trial["stderr_path"]).read_text()
 
-    out_default = tmp_path / "default_out" / "r2.json"
-    eval_main(
-        [
-            "--tasks",
-            str(tasks_file),
-            "--arm",
-            f"custom={custom_tpl}",
-            "-k",
-            "1",
-            "--run-dollars",
-            "5",
-            "--run-seconds",
-            "30",
-            "--suite-dollars",
-            "40",
-            "--suite-seconds",
-            "300",
-            "--out",
-            str(out_default),
-        ]
-    )
-    report2 = json.loads(out_default.read_text())
-    expected_default_dir = (out_default.parent / "r2-run").resolve()
-    assert report2["suite"]["run_dir"] == str(expected_default_dir)
-    assert Path(report2["suite"]["trials"][0]["stream_path"]).is_relative_to(expected_default_dir)
-    assert Path(report2["suite"]["trials"][0]["stream_path"]).is_file()
+    with pytest.raises(SystemExit):
+        eval_main(
+            [
+                "--tasks",
+                str(tasks_file),
+                "--arm",
+                f"custom={custom_tpl}",
+                "-k",
+                "1",
+                "--run-dollars",
+                "5",
+                "--run-seconds",
+                "30",
+                "--suite-dollars",
+                "40",
+                "--suite-seconds",
+                "300",
+                "--out",
+                str(tmp_path / "default_out" / "r2.json"),
+            ]
+        )
 
 
 def test_stream_active_seconds_pi_and_claude_variants() -> None:
@@ -621,8 +639,9 @@ def test_run_trial_derives_active_idle_and_cache_write_from_stream(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "empty_agent"))
     task = {"id": "t1", "repo": str(repo), "ref": sha, "prompt": "p", "check": "true"}
+    run_dir = tmp_path / "run"
     tpl = f"{shlex.quote(sys.executable)} -m eval.arms pi --model claude-opus-5-6"
-    rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec = run_trial("pi", tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir)
     assert rec["ok"] is True
     assert rec["active_seconds"] == pytest.approx(0.15)
     assert rec["idle_seconds"] == pytest.approx(round(rec["seconds"] - 0.15, 3))
@@ -631,7 +650,9 @@ def test_run_trial_derives_active_idle_and_cache_write_from_stream(
     assert rec["cache_write_dollars"] == pytest.approx(0.02)
 
     custom_tpl = f'{shlex.quote(sys.executable)} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
-    rec_c = run_trial("custom", custom_tpl, task, 0, max_dollars=1.0, max_seconds=10.0)
+    rec_c = run_trial(
+        "custom", custom_tpl, task, 0, max_dollars=1.0, max_seconds=10.0, run_dir=run_dir
+    )
     assert rec_c["active_seconds"] is None
     assert rec_c["idle_seconds"] is None
 
@@ -644,15 +665,13 @@ def test_run_suite_alternates_arm_order_per_task_and_repeat(tmp_path: Path) -> N
     ]
     py = shlex.quote(sys.executable)
     tpl = f'{py} -c "import json; print(json.dumps(dict(ok=True, dollars=0.01)))"'
-    suite = run_suite(
-        tasks,
-        {"a": tpl, "b": tpl},
-        k=2,
-        run_dollars=0.05,
-        run_seconds=10.0,
-        suite_dollars=10.0,
-        suite_seconds=60.0,
-    )
+    caps = {
+        "run_dollars": 0.05,
+        "run_seconds": 10.0,
+        "suite_dollars": 10.0,
+        "suite_seconds": 60.0,
+    }
+    suite = run_suite(tasks, {"a": tpl, "b": tpl}, k=2, caps=caps, run_dir=tmp_path / "run2")
     assert list(suite["arms"]) == ["a", "b"]
     order = [(r["trial"], r["task"], r["arm"]) for r in suite["trials"]]
     assert order == [
@@ -671,13 +690,7 @@ def test_run_suite_alternates_arm_order_per_task_and_repeat(tmp_path: Path) -> N
     ]
 
     suite3 = run_suite(
-        tasks,
-        {"a": tpl, "b": tpl, "c": tpl},
-        k=1,
-        run_dollars=0.05,
-        run_seconds=10.0,
-        suite_dollars=10.0,
-        suite_seconds=60.0,
+        tasks, {"a": tpl, "b": tpl, "c": tpl}, k=1, caps=caps, run_dir=tmp_path / "run3"
     )
     assert list(suite3["arms"]) == ["a", "b", "c"]
     assert [(r["task"], r["arm"]) for r in suite3["trials"]] == [

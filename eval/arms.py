@@ -1,9 +1,7 @@
 import argparse
-from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
-import shlex
 import signal
 import sys
 import tempfile
@@ -32,27 +30,18 @@ RATES = {
 }
 
 
-def _exec_arm(cmd, on_line, stream_path=None, **kw):
+def _exec_arm(cmd, on_line, **kw):
     def on_term(*_):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(143)
 
+    def handle(line):
+        print(line, flush=True)
+        return on_line(line)
+
     start, prev = time.monotonic(), signal.signal(signal.SIGTERM, on_term)
-    if stream_path:
-        Path(stream_path).parent.mkdir(parents=True, exist_ok=True)
-    ctx = Path(stream_path).open("w", encoding="utf-8") if stream_path else nullcontext()
     try:
-        with ctx as sf:
-
-            def handle(line):
-                if sf:
-                    print(line, file=sf, flush=True)
-                return on_line(line)
-
-            rc, elapsed, timed_out, _ = exec_stream(
-                cmd, None, handle, on_err=sys.stderr.write, **kw
-            )
-            return rc, elapsed, timed_out
+        return exec_stream(cmd, None, handle, on_err=sys.stderr.write, **kw)[:3]
     except SystemExit:
         return -signal.SIGTERM, time.monotonic() - start, True
     finally:
@@ -144,7 +133,7 @@ def parse_claude_jsonl(lines):
     return totals, ok, model, killed
 
 
-def _finish(ok, elapsed, totals, model, command, killed=None):
+def _finish(ok, elapsed, totals, model, killed=None):
     out = {
         "ok": ok and killed is None,
         "seconds": round(elapsed, 3),
@@ -152,7 +141,6 @@ def _finish(ok, elapsed, totals, model, command, killed=None):
         "cache_write_dollars": round(float(totals["cache_write_dollars"]), 6),
         "dollars": round(float(totals["dollars"]), 6),
         "model": model,
-        "command": shlex.join(command),
     }
     return out | ({"killed": killed} if killed else {})
 
@@ -163,7 +151,7 @@ def _copy_secret(src, dst):
         os.chmod(dst, 0o600)
 
 
-def run_pi(prompt, model, profile, max_dollars, extra, stream_path=None):
+def run_pi(prompt, model, profile, max_dollars, extra):
     with tempfile.TemporaryDirectory(prefix="eval-pi-") as tmp:
         p = Path(profile) if profile else None
         raw = (p / "settings.json" if p.is_dir() else p).read_bytes() if p else b"{}"
@@ -181,38 +169,31 @@ def run_pi(prompt, model, profile, max_dollars, extra, stream_path=None):
             return stopped
 
         cmd = ["pi", "--agent-dir", tmp, "--model", model, *PI_FLAGS, *extra, "-p", "--", prompt]
-        rc, elapsed, timed_out = _exec_arm(cmd, on_line, stream_path=stream_path, grace=0.2)
+        rc, elapsed, timed_out = _exec_arm(cmd, on_line, grace=0.2)
     totals, stop, parsed_model = parse_pi_jsonl(lines)
     ok = rc == 0 and not timed_out and stop not in (None, "error", "aborted")
     killed = "wall" if timed_out else ("dollars" if stopped else None)
-    return _finish(ok, elapsed, totals, parsed_model or model, cmd, killed)
+    return _finish(ok, elapsed, totals, parsed_model or model, killed)
 
 
-def run_claude(prompt, model, max_dollars, extra, stream_path=None, empty_settings=False):
+def run_claude(prompt, model, max_dollars, extra, setting_sources="project"):
     with tempfile.TemporaryDirectory(prefix="eval-claude-") as tmp:
         src = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         _copy_secret(src / ".credentials.json", Path(tmp) / ".credentials.json")
-        if not empty_settings:
-            trust = {"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}}
-            (Path(tmp) / ".claude.json").write_text(json.dumps(trust))
+        trust = {"projects": {str(Path.cwd().resolve()): {"hasTrustDialogAccepted": True}}}
+        (Path(tmp) / ".claude.json").write_text(json.dumps(trust))
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
         env["CLAUDE_CONFIG_DIR"] = tmp
-        settings = (
-            ["--setting-sources", "", "--strict-mcp-config"]
-            if empty_settings
-            else ["--setting-sources", "project"]
-        )
         budget = ["--max-budget-usd", f"{max_dollars:.6g}"] if max_dollars is not None else []
-        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *settings, *budget, *extra, "--", prompt]
+        args = ["--setting-sources", setting_sources, *budget, *extra]
+        cmd = ["claude", "--model", model, *CLAUDE_FLAGS, *args, "--", prompt]
         lines = []
         rc, elapsed, timed_out = _exec_arm(
-            cmd, lines.append, stream_path=stream_path, env=env, grace=0.8, stop_sig=signal.SIGINT
+            cmd, lines.append, env=env, grace=0.8, stop_sig=signal.SIGINT
         )
     totals, ok, parsed_model, killed = parse_claude_jsonl(lines)
     killed = "wall" if timed_out else killed
-    return _finish(
-        rc == 0 and not timed_out and ok, elapsed, totals, parsed_model or model, cmd, killed
-    )
+    return _finish(rc == 0 and not timed_out and ok, elapsed, totals, parsed_model or model, killed)
 
 
 def main(argv=None):
@@ -222,8 +203,7 @@ def main(argv=None):
         key = f"EVAL_{name.upper()}"
         p.add_argument(f"--{name}", default=os.environ.get(key), required=key not in os.environ)
     p.add_argument("--profile")
-    p.add_argument("--empty-settings", action="store_true")
-    p.add_argument("--stream-path", default=os.environ.get("EVAL_STREAM_PATH"))
+    p.add_argument("--setting-sources", default="project")
     p.add_argument(
         "--max-dollars",
         type=float,
@@ -232,9 +212,9 @@ def main(argv=None):
     a, extra = p.parse_known_args(argv)
     extra = extra[1:] if extra and extra[0] == "--" else extra
     out = (
-        run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra, a.stream_path)
+        run_pi(a.prompt, a.model, a.profile, a.max_dollars, extra)
         if a.kind == "pi"
-        else run_claude(a.prompt, a.model, a.max_dollars, extra, a.stream_path, a.empty_settings)
+        else run_claude(a.prompt, a.model, a.max_dollars, extra, a.setting_sources)
     )
     print(json.dumps(out), flush=True)
 
