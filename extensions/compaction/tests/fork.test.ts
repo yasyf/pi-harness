@@ -2,7 +2,6 @@ import type { AssistantMessage, Context, SimpleStreamOptions } from "@earendil-w
 import { describe, expect, it } from "vitest";
 import {
   createDraft,
-  FORK_MAX_GROWTH_TOKENS,
   FORK_MAX_ROUNDS,
   type ForkStream,
   parseForkCommands,
@@ -124,7 +123,7 @@ describe("runCompactionFork", () => {
     }
   });
 
-  it("stops on provider error, round cap, and growth cap while keeping usage", async () => {
+  it("stops on provider error, ceiling cap, and round cap while keeping usage", async () => {
     const errDraft = buildForkDraft();
     const errStream = scriptedStream([
       makeAssistant([], {
@@ -138,30 +137,18 @@ describe("runCompactionFork", () => {
     if (!errOut.ok) expect(errOut.reason).toContain("rate limited");
     expect(errOut.usage.totalTokens).toBe(500);
 
-    const growthDraft = buildForkDraft();
-    const growthStream = scriptedStream([
+    const ceilDraft = buildForkDraft();
+    const ceilStream = scriptedStream([
       makeAssistant([{ type: "text", text: '{"op":"outline"}' }], {
         usage: makeUsage({ input: 100, cacheRead: 10_000, cacheWrite: 0, output: 100 }),
       }),
       makeAssistant([{ type: "text", text: '{"op":"outline"}' }], {
-        usage: makeUsage({
-          input: FORK_MAX_GROWTH_TOKENS + 20_000,
-          cacheRead: 10_000,
-          cacheWrite: 0,
-          output: 100,
-        }),
+        usage: makeUsage({ input: 61_000, cacheRead: 10_000, cacheWrite: 0, output: 100 }),
       }),
     ]);
-    const growthOut = await runCompactionFork(
-      growthDraft,
-      model,
-      [],
-      200_000,
-      growthStream.stream,
-      {},
-    );
-    expect(growthOut.ok).toBe(false);
-    expect(growthStream.seen.length).toBe(2);
+    const ceilOut = await runCompactionFork(ceilDraft, model, [], 50_000, ceilStream.stream, {});
+    expect(ceilOut.ok).toBe(false);
+    expect(ceilStream.seen.length).toBe(2);
 
     const capDraft = buildForkDraft();
     const capStream = scriptedStream(

@@ -1,12 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import {
-  applySoftClear,
-  clearedMarker,
-  isCacheLapsed,
-  promptCacheTtlMs,
-  SOFT_CLEAR_KEEP,
-} from "../index.ts";
+import { applySoftClear, clearedMarker, isCacheLapsed, SOFT_CLEAR_KEEP } from "../index.ts";
 import {
   makeAssistant,
   makeModel,
@@ -17,25 +11,10 @@ import {
   projected,
 } from "./fixtures.ts";
 
-describe("promptCacheTtlMs", () => {
-  it("uses model promptCache tier when declared and falls back by api", () => {
-    const withTier = makeModel({ promptCache: { short: 120, long: 1_800 } });
-    expect(promptCacheTtlMs(withTier, 0)).toBe(120_000);
-    expect(promptCacheTtlMs(withTier, 500)).toBe(1_800_000);
-
-    const anthropic = makeModel({ api: "anthropic-messages" });
-    expect(promptCacheTtlMs(anthropic, 0)).toBe(300_000);
-    expect(promptCacheTtlMs(anthropic, 1)).toBe(3_600_000);
-
-    const other = makeModel({ api: "openai-responses" });
-    expect(promptCacheTtlMs(other, 0)).toBe(1_800_000);
-  });
-});
-
 describe("isCacheLapsed", () => {
   const model = makeModel();
 
-  it("checks elapsed time from assistant end and respects 1h retention", () => {
+  it("checks elapsed time, honors 1h retention, and ignores models without TTL", () => {
     const shortMsg = msgEntry(
       "a1",
       makeAssistant([{ type: "text", text: "ok" }], { timestamp: 10_000, durationMs: 2_000 }),
@@ -52,6 +31,9 @@ describe("isCacheLapsed", () => {
     );
     expect(isCacheLapsed([longMsg], model, 10_000 + 300_000)).toBe(false);
     expect(isCacheLapsed([longMsg], model, 10_000 + 3_600_000)).toBe(true);
+
+    const noTtl = makeModel({ api: "openai-responses", promptCache: undefined });
+    expect(isCacheLapsed([shortMsg], noTtl, 10_000 + 86_400_000)).toBe(false);
   });
 
   it("resets at compaction, skips errored assistants, and honors cache_warm usage", () => {

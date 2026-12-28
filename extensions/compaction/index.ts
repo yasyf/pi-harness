@@ -23,14 +23,14 @@ import {
   type SessionEntry,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 
 export const SOFT_CLEAR_KEEP = 5;
 export const SOFT_CLEAR_FLOOR_TOKENS = 5_000;
 export const FORK_START_SHARE = 0.85;
 export const FORK_MAX_ROUNDS = 8;
 export const FORK_WALL_CLOCK_MS = 180_000;
-export const FORK_MAX_GROWTH_TOKENS = 60_000;
 
 export const COMPACTION_CHECKLIST = `Be complete on these, stated exactly:
 1. What the user asked for and every constraint, preference, boundary or decision they gave.
@@ -57,11 +57,15 @@ export interface DraftItem {
   summary?: string;
 }
 
-export type ForkCommand =
-  | { op: "outline" }
-  | { op: "clear" | "remove"; ids: string[] }
-  | { op: "summarize"; ids: string[]; summary: string }
-  | { op: "commit"; summary: string };
+const ids = Type.Array(Type.String());
+const ForkCommandSchema = Type.Union([
+  Type.Object({ op: Type.Literal("outline") }),
+  Type.Object({ op: Type.Union([Type.Literal("clear"), Type.Literal("remove")]), ids }),
+  Type.Object({ op: Type.Literal("summarize"), ids, summary: Type.String() }),
+  Type.Object({ op: Type.Literal("commit"), summary: Type.String() }),
+]);
+const ForkCommandsSchema = Type.Array(ForkCommandSchema, { minItems: 1 });
+export type ForkCommand = Static<typeof ForkCommandSchema>;
 
 export type ForkStream = (
   model: Model<Api>,
@@ -78,18 +82,8 @@ const thinkingTokens = (pe: ProjectedSessionEntry) =>
     ? thinkingOf(pe.messages[0]).reduce((n, b) => n + textTokens(b.thinking), 0)
     : 0;
 
-export function hasRoomForFork(contextWindow: number, used: number) {
-  const room = contextWindow - used;
-  return { room, fits: room >= Math.min(20_000, Math.floor(contextWindow * 0.15)) };
-}
-
-export function promptCacheTtlMs(model: Model<Api>, cacheWrite1h: number): number {
-  const opts = cacheWrite1h > 0 ? { cacheRetention: "long" as const } : undefined;
-  return (
-    getPromptCacheTtlMs(model, opts) ??
-    (model.api === "anthropic-messages" ? (cacheWrite1h > 0 ? 3_600_000 : 300_000) : 1_800_000)
-  );
-}
+const cacheTtl = (model: Model<Api>, cacheWrite1h?: number) =>
+  getPromptCacheTtlMs(model, cacheWrite1h ? { cacheRetention: "long" } : undefined);
 
 export function isCacheLapsed(entries: readonly SessionEntry[], model: Model<Api>, now: number) {
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -97,15 +91,14 @@ export function isCacheLapsed(entries: readonly SessionEntry[], model: Model<Api
     if (e.type === "compaction") return false;
     if (e.type === "usage" && e.kind === "cache_warm") {
       const at = Date.parse(e.timestamp);
-      if (Number.isFinite(at)) {
-        return now - at >= promptCacheTtlMs(model, e.usage.cacheWrite1h ?? 0);
-      }
+      const ttl = cacheTtl(model, e.usage.cacheWrite1h);
+      if (Number.isFinite(at)) return ttl !== undefined && now - at >= ttl;
     }
     if (e.type === "message" && e.message.role === "assistant") {
       const m = e.message;
       if (m.stopReason === "error" || m.stopReason === "aborted") continue;
-      const ttl = promptCacheTtlMs(model, m.usage.cacheWrite1h ?? 0);
-      return now - (m.timestamp + (m.durationMs ?? 0)) >= ttl;
+      const ttl = cacheTtl(model, m.usage.cacheWrite1h);
+      return ttl !== undefined && now - (m.timestamp + (m.durationMs ?? 0)) >= ttl;
     }
   }
   return false;
@@ -423,20 +416,7 @@ export function parseForkCommands(text: string): ForkCommand[] | string {
     return `invalid JSON: ${err instanceof Error ? err.message : String(err)}`;
   }
   const list = Array.isArray(parsed) ? parsed : [parsed];
-  if (list.length === 0) return "command array is empty";
-  const out: ForkCommand[] = [];
-  for (const item of list) {
-    if (!item || typeof item !== "object") return "each command must be a JSON object";
-    const { op, ids, summary } = item as Record<string, unknown>;
-    const okIds = Array.isArray(ids) && ids.every((x) => typeof x === "string");
-    if (op === "outline") out.push({ op });
-    else if ((op === "clear" || op === "remove") && okIds) out.push({ op, ids });
-    else if (op === "summarize" && okIds && typeof summary === "string") {
-      out.push({ op, ids, summary });
-    } else if (op === "commit" && typeof summary === "string") out.push({ op, summary });
-    else return `invalid command for op "${String(op)}"`;
-  }
-  return out;
+  return Value.Check(ForkCommandsSchema, list) ? list : "invalid compaction commands";
 }
 
 function addUsage(sum: Usage, u: Usage): void {
@@ -470,16 +450,12 @@ export async function runCompactionFork(
   const callOpts: SimpleStreamOptions = { ...reqOpts, disableContinuation: true, signal };
   const ceiling = draft.used + room - 10_000;
   let firstCacheRead = 0;
-  let base = 0;
   try {
     for (let round = 1; round <= FORK_MAX_ROUNDS; round++) {
       const res = await streamSimple(model, { messages }, callOpts).result();
       addUsage(usage, res.usage);
       const reqTok = calculateContextTokens(res.usage);
-      if (round === 1) {
-        base = reqTok;
-        firstCacheRead = res.usage.cacheRead;
-      }
+      if (round === 1) firstCacheRead = res.usage.cacheRead;
       if (res.stopReason === "error" || res.stopReason === "aborted") {
         return { ok: false as const, usage, reason: res.errorMessage ?? res.stopReason };
       }
@@ -528,8 +504,7 @@ export async function runCompactionFork(
           pushUser(JSON.stringify({ results, state: draft.report("round") }));
         }
       }
-      const size = reqTok + res.usage.output;
-      if (round >= FORK_MAX_ROUNDS || size - base > FORK_MAX_GROWTH_TOKENS || size > ceiling) {
+      if (round >= FORK_MAX_ROUNDS || reqTok > ceiling) {
         return { ok: false as const, usage, reason: "fork limit reached" };
       }
     }
@@ -639,15 +614,10 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const keepRecent = ov?.keepRecentTokens ?? cfg?.keepRecentTokens ?? def.keepRecentTokens;
     const floor = model.contextWindow - reserve;
     if ((!(cfg?.enabled ?? def.enabled) && !asked) || floor <= 0) return;
-    const msgTok = calculateContextTokens(msg.usage) + msg.usage.output;
-    const toolTok = toolResults.reduce((s, r) => s + estimateTokens(r), 0);
-    const used =
-      msgTok > 0
-        ? msgTok + toolTok
-        : event.context.contextMessages.reduce((s, m) => s + estimateTokens(m), 0);
-    if (!asked && used < Math.floor(floor * FORK_START_SHARE)) return;
-    const { room, fits } = hasRoomForFork(model.contextWindow, used);
-    if (!fits) return;
+    const used = ctx.getContextUsage()?.tokens;
+    if (used == null || (!asked && used < Math.floor(floor * FORK_START_SHARE))) return;
+    const room = model.contextWindow - used;
+    if (room < Math.min(20_000, Math.floor(model.contextWindow * 0.15))) return;
     const rawOverhead = captured
       .filter((m) => m.role === "system")
       .reduce((s, m) => s + estimateTokens(m), 0);

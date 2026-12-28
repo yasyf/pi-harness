@@ -25,12 +25,17 @@ export function makeModel(overrides: Partial<Model<Api>> = {}): Model<Api> {
     reasoning: true,
     contextWindow: 200_000,
     maxTokens: 8_192,
+    promptCache: { short: 300, long: 3_600 },
     cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
     ...overrides,
   };
 }
 
 export function makeUsage(overrides: Partial<Usage> = {}): Usage {
+  const input = overrides.input ?? 100;
+  const output = overrides.output ?? 50;
+  const cacheRead = overrides.cacheRead ?? 1_000;
+  const cacheWrite = overrides.cacheWrite ?? 200;
   const cost = overrides.cost ?? {
     input: 0.01,
     output: 0.02,
@@ -39,11 +44,11 @@ export function makeUsage(overrides: Partial<Usage> = {}): Usage {
     total: 0.045,
   };
   return {
-    input: 100,
-    output: 50,
-    cacheRead: 1_000,
-    cacheWrite: 200,
-    totalTokens: 1_350,
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens: overrides.totalTokens ?? input + output + cacheRead + cacheWrite,
     ...overrides,
     cost,
   };

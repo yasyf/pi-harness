@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { buildBoundaryDrafts, createDraft, formatEntryForRead, hasRoomForFork } from "../index.ts";
+import { buildBoundaryDrafts, createDraft, formatEntryForRead } from "../index.ts";
 import {
   makeAssistant,
   makeProjection,
@@ -10,15 +10,6 @@ import {
   msgEntry,
   projected,
 } from "./fixtures.ts";
-
-describe("hasRoomForFork", () => {
-  it("requires min(20k, 15% of contextWindow) free tokens", () => {
-    expect(hasRoomForFork(200_000, 180_000)).toEqual({ room: 20_000, fits: true });
-    expect(hasRoomForFork(200_000, 180_001)).toEqual({ room: 19_999, fits: false });
-    expect(hasRoomForFork(100_000, 85_000)).toEqual({ room: 15_000, fits: true });
-    expect(hasRoomForFork(100_000, 85_001)).toEqual({ room: 14_999, fits: false });
-  });
-});
 
 describe("createDraft and buildBoundaryDrafts", () => {
   it("groups tool calls, exposes entry_ids, and reads prior compaction system messages", () => {
