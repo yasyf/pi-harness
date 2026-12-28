@@ -1,16 +1,14 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "defaultTools": ["read", "bash", "edit", "write"],
-  "compaction": {
-    "enabled": true,
-    "reserveTokens": 16384,
-    "keepRecentTokens": 20000
-  },
   "packages": [
     "git:github.com/yasyf/cc-notes",
     "git:github.com/yasyf/cc-context",
     "git:github.com/yasyf/cc-unichat",
-    "git:github.com/yasyf/cc-ui",
+    {
+      "source": "git:github.com/yasyf/cc-ui",
+      "extensions": [],
+      "skills": ["skills/cc-ui"]
+    },
     {
       "source": "git:github.com/yasyf/captain-hook",
       "skills": []
