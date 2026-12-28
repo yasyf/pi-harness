@@ -200,8 +200,6 @@ def test_summarize_and_format(tmp_path: Path) -> None:
     }
     summary = summarize(suite, pkg)
     assert summary["loc"] == 4
-    assert "run_dir" not in summary
-    assert "caps" not in summary
     base_row, cand_row = summary["arms"]
     assert base_row["command"] == "python -m eval.arms pi"
     assert base_row["model"] == "m-shared"

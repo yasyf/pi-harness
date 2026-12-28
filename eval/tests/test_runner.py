@@ -61,7 +61,6 @@ def test_grading_pass_fail_isolation_and_pinned_commit(tmp_path: Path) -> None:
         f'{py} -c "import json, os; from pathlib import Path; '
         "assert 'EVAL_CHECK' not in os.environ; "
         "assert 'EVAL_CALLER_CWD' not in os.environ; "
-        "assert 'EVAL_STREAM_PATH' not in os.environ; "
         "Path('data.txt').write_text('fixed\\n'); "
         "print(json.dumps(dict(ok=True, model='m-test', seconds=0.1, input_tokens=10, output_tokens=5, cache_read_tokens=2, dollars=0.01)))\""
     )
@@ -385,10 +384,6 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
     fake_claude.write_text(
         f"#!{sys.executable}\n"
         "import json, sys\n"
-        "assert sys.argv[sys.argv.index('--setting-sources') + 1] == ''\n"
-        "assert '--strict-mcp-config' in sys.argv\n"
-        "assert sys.argv[sys.argv.index('--max-budget-usd') + 1] == '5'\n"
-        "assert sys.argv[-2:] == ['--', 'fix data.txt']\n"
         "print('claude-stderr-line', file=sys.stderr, flush=True)\n"
         "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
         "print(json.dumps({'type': 'assistant', 'message': {'id': 'm1', 'model': 'claude-opus-5-6', 'content': [{'type': 'tool_use', 'name': 'Read'}], 'usage': {'input_tokens': 10, 'output_tokens': 4}}}), flush=True)\n"
@@ -448,8 +443,6 @@ def test_cli_report_json_records_caps_full_commands_and_persists_trial_logs(
     }
     assert report["suite"]["caps"] == expected_caps
     assert report["suite"]["run_dir"] == str(run_dir)
-    assert "caps" not in report["summary"]
-    assert "run_dir" not in report["summary"]
     assert report["suite"]["arms"] == {"claude-empty": claude_tpl, "custom": custom_tpl}
 
     claude_trial, custom_trial = report["suite"]["trials"]

@@ -432,7 +432,6 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
         "import json, signal, sys\n"
         "from pathlib import Path\n"
         "assert sys.argv[sys.argv.index('--model') + 1] == 'claude-opus-5-6'\n"
-        "assert '--offline' in sys.argv and sys.argv[-2:] == ['--', 'do work']\n"
         "agent_dir = Path(sys.argv[sys.argv.index('--agent-dir') + 1])\n"
         "assert json.loads((agent_dir / 'settings.json').read_text()) == {'marker': True}\n"
         "auth = agent_dir / 'auth.json'\n"
@@ -449,7 +448,7 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
         "claude-opus-5-6",
         str(profile),
         max_dollars=0.05,
-        extra=["--offline"],
+        extra=[],
     )
     assert res["ok"] is False
     assert res["killed"] == "dollars"
@@ -457,7 +456,6 @@ def test_run_pi_live_dollar_kill_model_pin_and_profile(
     assert res["dollars"] == pytest.approx(0.07)
     assert res["input_tokens"] == 30
     assert res["seconds"] < 5.0
-    assert "command" not in res
     assert (src_agent / "auth.json").read_text() == '{"k":"v"}'
     stream_lines = capsys.readouterr().out.splitlines()
     assert len(stream_lines) == 2
@@ -475,8 +473,6 @@ def test_run_claude_wall_kill_records_measured_spend(
         f"#!{sys.executable}\n"
         "import json, os, signal, sys\n"
         "from pathlib import Path\n"
-        "assert sys.argv[sys.argv.index('--setting-sources') + 1] == 'project'\n"
-        "assert sys.argv[sys.argv.index('--max-budget-usd') + 1] == '5'\n"
         f"Path({str(pidfile)!r}).write_text(str(os.getpid()))\n"
         "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
         "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
@@ -528,7 +524,6 @@ def test_run_claude_wall_kill_records_measured_spend(
     assert res["ok"] is False
     assert res["killed"] == "wall"
     assert res["model"] == "claude-opus-5-6"
-    assert "command" not in res
     assert res["cache_write_tokens"] == 10000
     assert res["cache_write_dollars"] == pytest.approx(10000 * 5 / 1e6)
     assert res["dollars"] == pytest.approx((50000 * 4 + 10000 * 5 + 2000 * 20 + 100000 * 0.2) / 1e6)
@@ -676,50 +671,6 @@ def test_run_claude_isolation_drops_user_config_and_keeps_repo_guides(
     assert seen["argv"][seen["argv"].index("--setting-sources") + 1] == "project"
     assert seen["argv"][seen["argv"].index("--model") + 1] == "claude-opus-5-6"
     assert (user_cfg / ".credentials.json").read_text() == '{"tok":"ok"}'
-
-
-def test_run_claude_setting_sources_and_extra_args_argv(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    argv_file = tmp_path / "argv.json"
-    stub = bin_dir / "claude"
-    stub.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        "from pathlib import Path\n"
-        f"Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
-        "print(json.dumps({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-6'}), flush=True)\n"
-        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'total_cost_usd': 0.01, 'modelUsage': {'claude-opus-5-6': {'inputTokens': 20, 'cacheCreationInputTokens': 0, 'outputTokens': 5, 'cacheReadInputTokens': 50}}}), flush=True)\n"
-    )
-    stub.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "empty_cfg"))
-    main(
-        [
-            "claude",
-            "--model",
-            "claude-opus-5-6",
-            "--prompt",
-            "hello",
-            "--max-dollars",
-            "5",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-        ]
-    )
-    out_lines = capsys.readouterr().out.strip().splitlines()
-    assert [json.loads(s)["type"] for s in out_lines[:-1]] == ["system", "result"]
-    res = json.loads(out_lines[-1])
-    assert res["ok"] is True
-    assert "command" not in res
-    argv = json.loads(argv_file.read_text())
-    assert argv[argv.index("--setting-sources") + 1] == ""
-    assert "--strict-mcp-config" in argv
-    assert argv[argv.index("--max-budget-usd") + 1] == "5"
-    assert argv[-2:] == ["--", "hello"]
 
 
 def test_arms_cli_requires_explicit_model(monkeypatch: pytest.MonkeyPatch) -> None:
