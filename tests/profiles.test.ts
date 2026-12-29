@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "vitest";
 import { fileURLToPath } from "node:url";
+import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { test } from "vitest";
 
-const PROFILES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "profiles");
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PROFILES_DIR = join(REPO_ROOT, "profiles");
 const OWN_REPO = "git:github.com/yasyf/pi-harness";
 
 test("every profile pins each package source to a sha, tag or version", () => {
@@ -45,4 +48,38 @@ test("remote selects captain-hook once with extensions unfiltered and skills exc
   assert.equal(typeof entry, "object");
   assert.equal(entry.extensions, undefined);
   assert.deepEqual(entry.skills, []);
+});
+
+test("local and orchestrator load living-artifacts while remote excludes skills", async () => {
+  const expectedSkill = join(REPO_ROOT, "skills", "living-artifacts", "SKILL.md");
+  const dir = mkdtempSync(join(tmpdir(), "pi-profiles-"));
+  try {
+    for (const [name, expectSkill] of [
+      ["local", true],
+      ["orchestrator", true],
+      ["remote", false],
+    ] as const) {
+      const file = join(PROFILES_DIR, name, "settings.json");
+      const { packages } = JSON.parse(readFileSync(file, "utf8"));
+      const entry = packages.find((pkg: string | { source: string }) => {
+        const source = typeof pkg === "string" ? pkg : pkg.source;
+        return source === OWN_REPO;
+      });
+      assert.ok(entry, `${name}: missing ${OWN_REPO}`);
+      const localEntry = typeof entry === "string" ? REPO_ROOT : { ...entry, source: REPO_ROOT };
+      const settingsManager = SettingsManager.inMemory({ packages: [localEntry] });
+      const pm = new DefaultPackageManager({ cwd: dir, agentDir: dir, settingsManager });
+      const resolved = await pm.resolve();
+      const pkgSkills = resolved.skills
+        .filter((r) => r.metadata.origin === "package" && r.enabled)
+        .map((r) => r.path);
+      const pkgExtensions = resolved.extensions.filter(
+        (r) => r.metadata.origin === "package" && r.enabled,
+      );
+      assert.ok(pkgExtensions.length > 0, `${name}: expected pi-harness extensions`);
+      assert.deepEqual(pkgSkills, expectSkill ? [expectedSkill] : [], name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
