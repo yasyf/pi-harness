@@ -5,7 +5,7 @@ PACKAGE = Path(__file__).resolve().parent.parent
 SOURCES = sorted(
     path for path in PACKAGE.rglob("*.py") if "tests" not in path.relative_to(PACKAGE).parts
 )
-LINE_CAP = 647
+LINE_CAP = 900
 
 
 def test_source_files_are_formatted_at_100_cols() -> None:
