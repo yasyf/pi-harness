@@ -88,6 +88,8 @@ def measure_profiles(profiles=PROFILES):
                     cmd.extend(["--profile", str(profile)])
                 env = {k: v for k, v in os.environ.items() if k != "PI_OFFLINE"} | {
                     "HOME": str(home),
+                    "CAPT_HOOKD_SOCKET": "",
+                    "DAEMONKIT_HOME": str(home),
                     "PI_CODING_AGENT_DIR": str(src),
                     "ANTHROPIC_API_KEY": "stub",
                     "PYTHONPATH": py_path,
