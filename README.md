@@ -1,6 +1,6 @@
 # pi-harness
 
-Profiles, a non-blocking `ask` extension, and an eval runner for the pi coding agent.
+Profiles, a non-blocking `ask` extension, a `living-artifacts` skill, and an eval runner for the pi coding agent.
 
 ## Install
 
@@ -10,14 +10,14 @@ Install the package with pi:
 pi install git:github.com/yasyf/pi-harness
 ```
 
-This registers the `ask` extension from `extensions/ask.ts`.
+This registers the extensions under `extensions/` and the `living-artifacts` skill under `skills/living-artifacts/`.
 
 ## Profiles
 
 Profiles are plain pi `settings.json` files with no loader code:
 
-- `profiles/remote/settings.json`: headless and remote worker runs. Loads the CLI tool skills (`cc-notes`, `cc-context`, `cc-unichat`, `cc-ui`), `captain-hook` with guard packs and without authoring skills, and `pi-harness` (`ask`). Excludes TUI packages and subagents.
-- `profiles/local/settings.json`: interactive local runs. Adds `cc-inbox`'s pi package, `cc-present` skills, `cc-slack`'s `slack` skill, and the pinned third-party packages (`pi-web-access`, `@tintinweb/pi-subagents`, `@narumitw/pi-statusline`, `pi-notify`, `@tmustier/pi-usage-extension`).
+- `profiles/remote/settings.json`: headless and remote worker runs. Loads the CLI tool skills (`cc-notes`, `cc-context`, `cc-unichat`, `cc-ui`), `captain-hook` with guard packs and without authoring skills, and `pi-harness` extensions without skills. Excludes TUI packages and subagents.
+- `profiles/local/settings.json`: interactive local runs. Adds `pi-harness`'s `living-artifacts` skill, `cc-inbox`'s pi package, `cc-present` skills, `cc-slack`'s `slack` skill, and the pinned third-party packages (`pi-web-access`, `@tintinweb/pi-subagents`, `@narumitw/pi-statusline`, `pi-notify`, `@tmustier/pi-usage-extension`).
 - `profiles/orchestrator/settings.json`: coordinator runs. Starts from `local` and expands only when evals justify additional packages.
 
 ### Using a profile locally

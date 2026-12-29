@@ -16,6 +16,9 @@
       "source": "git:github.com/yasyf/captain-hook@027711374b1a",
       "skills": []
     },
-    "git:github.com/yasyf/pi-harness"
+    {
+      "source": "git:github.com/yasyf/pi-harness",
+      "skills": []
+    }
   ]
 }
