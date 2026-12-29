@@ -6,7 +6,7 @@ import pytest
 from eval.overhead import main
 
 
-def test_real_pi_inflated_profile_fails_ratchet(
+def test_real_pi_drifted_profile_fails_ratchet(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pkg = tmp_path / "inflater"
@@ -59,3 +59,16 @@ def test_real_pi_inflated_profile_fails_ratchet(
     assert "cand.first_call_input_tokens:" in err
     assert "cand.tool_schemas:" in err
     assert "cand.skills:" in err
+    assert "(+" in err
+
+    main(["--baseline", str(baseline), "--write-baseline", "--profile", f"cand={prof}"])
+    settings.write_text("{}")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        main(["--baseline", str(baseline), "--profile", f"cand={prof}"])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "cand.first_call_input_tokens:" in err
+    assert "cand.tool_schemas:" in err
+    assert "cand.skills:" in err
+    assert "(-" in err

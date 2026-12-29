@@ -7,7 +7,7 @@ import urllib.request
 
 import pytest
 
-from eval.overhead import check_ratchet, format_table, main, measure_requests
+from eval.overhead import check_ratchet, main, measure_requests
 from eval.stub import serve
 
 
@@ -61,16 +61,11 @@ def test_stub_answers_tool_plan_and_records_requests() -> None:
         assert '"text": "done"' in raw2
         assert len(seen["a"]) == 2
 
-        for url, method in (
-            (f"{base}/a/v1/messages/count_tokens", "POST"),
-            (f"{base}/missing/v1/messages", "POST"),
-            (f"{base}/a/v1/messages", "GET"),
+        for url in (
+            f"{base}/a/v1/messages/count_tokens",
+            f"{base}/missing/v1/messages",
         ):
-            r = urllib.request.Request(
-                url,
-                data=b'{"messages":[]}' if method == "POST" else None,
-                method=method,
-            )
+            r = urllib.request.Request(url, data=b'{"messages":[]}', method="POST")
             with pytest.raises(urllib.error.HTTPError) as exc:
                 urllib.request.urlopen(r)
             assert exc.value.code == 404
@@ -105,8 +100,8 @@ def test_measure_requests_splits_parts_and_normalizes_host_paths() -> None:
         [
             make_req(
                 "/Users/alice/.local/share/mise/installs/node/26.7.0/lib/node_modules",
-                "/var/folders/9c/5yv76rmn0jv49zlp40b8t0w40000gn/T/eval-pi-abc12345",
-                "/private/var/folders/9c/5yv76rmn0jv49zlp40b8t0w40000gn/T/eval-overhead-xyz/work",
+                "/var/folders/xx/000000000000000000000000000000gn/T/eval-pi-abc12345",
+                "/private/var/folders/xx/000000000000000000000000000000gn/T/eval-overhead-xyz/work",
             ),
             {},
         ]
@@ -132,7 +127,7 @@ def test_measure_requests_splits_parts_and_normalizes_host_paths() -> None:
     assert mac["requests_per_task"] == 2
 
 
-def test_check_ratchet_allows_shrink_and_rejects_any_growth() -> None:
+def test_check_ratchet_rejects_growth_and_shrink() -> None:
     base = {
         "remote": {
             "first_call_input_tokens": 100,
@@ -144,20 +139,17 @@ def test_check_ratchet_allows_shrink_and_rejects_any_growth() -> None:
         }
     }
     assert check_ratchet(base, base) == []
-    shrunk = {"remote": base["remote"] | {"skills": 15, "first_call_input_tokens": 95}}
-    assert check_ratchet(shrunk, base) == []
-    assert "95 (-5)" in format_table(shrunk, base)
 
     for key in base["remote"]:
-        grown = {"remote": base["remote"] | {key: base["remote"][key] + 1}}
-        errs = check_ratchet(grown, base)
-        assert len(errs) == 1
-        assert f"remote.{key}:" in errs[0]
+        for delta in (1, -1):
+            drifted = {"remote": base["remote"] | {key: base["remote"][key] + delta}}
+            errs = check_ratchet(drifted, base)
+            assert len(errs) == 1
+            assert f"remote.{key}:" in errs[0]
+            assert f"({delta:+d})" in errs[0]
 
-    assert check_ratchet({"extra": base["remote"]}, base) == ["extra: missing from baseline"]
 
-
-def test_ratchet_fails_when_profile_grows_through_arms_and_stub(
+def test_ratchet_fails_when_profile_drifts_through_arms_and_stub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -234,6 +226,24 @@ def test_ratchet_fails_when_profile_grows_through_arms_and_stub(
         "p.requests_per_task",
     ):
         assert key in err
+        assert "(+" in err
+
+    main(["--baseline", str(baseline), "--write-baseline", "--profile", f"p={prof_dir}"])
+    settings.write_text("{}")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        main(["--baseline", str(baseline), "--profile", f"p={prof_dir}"])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    for key in (
+        "p.first_call_input_tokens",
+        "p.system_prompt",
+        "p.tool_schemas",
+        "p.skills",
+        "p.requests_per_task",
+    ):
+        assert key in err
+        assert "(-" in err
 
     settings.write_text(json.dumps({"failInstall": True}))
     with pytest.raises(RuntimeError, match="failed to install"):

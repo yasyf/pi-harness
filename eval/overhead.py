@@ -10,10 +10,11 @@ import tempfile
 from eval.runner import ROOT
 from eval.stub import serve
 
-MODEL = "anthropic/claude-opus-5-6"
 PROMPT = "Run echo ok and reply done."
 PLAN = ("echo ok",)
-PROFILES = {"{}": None} | {k: f"profiles/{k}" for k in ("remote", "local", "orchestrator")}
+PROFILES = {"{}": None} | {
+    k: str(Path(ROOT) / "profiles" / k) for k in ("remote", "local", "orchestrator")
+}
 METRICS = (
     "first_call_input_tokens system_prompt tool_schemas skills messages requests_per_task".split()
 )
@@ -35,16 +36,8 @@ def _json_tokens(obj):
 
 
 def measure_requests(requests):
-    if not requests:
-        raise RuntimeError("no model requests recorded")
     body = requests[0]
-    raw_sys = body.get("system") or ""
-    sys_text = (
-        "\n".join(b.get("text", "") for b in raw_sys if isinstance(b, dict))
-        if isinstance(raw_sys, list)
-        else str(raw_sys)
-    )
-    sys_norm = _normalize(sys_text)
+    sys_norm = _normalize("\n".join(b["text"] for b in body.get("system") or ()))
     m = re.search(r"<skills>.*?</skills>", sys_norm, re.S)
     skills_text = m.group(0) if m else ""
     prompt_text = sys_norm.replace(skills_text, "") if skills_text else sys_norm
@@ -61,7 +54,7 @@ def measure_requests(requests):
     }
 
 
-def measure_profiles(profiles=PROFILES, model=MODEL, repo_root=Path(ROOT)):
+def measure_profiles(profiles=PROFILES):
     slugs = {name: f"p{i}" for i, name in enumerate(profiles)}
     srv, seen = serve({slug: PLAN for slug in slugs.values()})
     port = srv.server_address[1]
@@ -87,20 +80,19 @@ def measure_profiles(profiles=PROFILES, model=MODEL, repo_root=Path(ROOT)):
                     "eval.arms",
                     "pi",
                     "--model",
-                    model,
+                    "anthropic/claude-opus-5-6",
                     "--prompt",
                     PROMPT,
                 ]
                 if profile is not None:
-                    p = Path(profile)
-                    cmd.extend(["--profile", str(p if p.is_absolute() else repo_root / p)])
+                    cmd.extend(["--profile", str(profile)])
                 env = {k: v for k, v in os.environ.items() if k != "PI_OFFLINE"} | {
                     "HOME": str(home),
                     "PI_CODING_AGENT_DIR": str(src),
                     "ANTHROPIC_API_KEY": "stub",
                     "PYTHONPATH": py_path,
                     "GIT_CONFIG_COUNT": "1",
-                    "GIT_CONFIG_KEY_0": f"url.file://{repo_root}.insteadOf",
+                    "GIT_CONFIG_KEY_0": f"url.file://{ROOT}.insteadOf",
                     "GIT_CONFIG_VALUE_0": "https://github.com/yasyf/pi-harness",
                 }
                 proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
@@ -111,7 +103,7 @@ def measure_profiles(profiles=PROFILES, model=MODEL, repo_root=Path(ROOT)):
                         f"profile {name} failed (rc={proc.returncode}, ok={res.get('ok')}): "
                         f"{proc.stderr.strip()}"
                     )
-                results[name] = measure_requests(seen.get(slug, []))
+                results[name] = measure_requests(seen[slug])
     finally:
         srv.shutdown()
         srv.server_close()
@@ -121,52 +113,26 @@ def measure_profiles(profiles=PROFILES, model=MODEL, repo_root=Path(ROOT)):
 def check_ratchet(measured, baseline):
     errors = []
     for name, row in measured.items():
-        if name not in baseline:
-            errors.append(f"{name}: missing from baseline")
-            continue
         for key in METRICS:
-            if row[key] > baseline[name][key]:
-                diff = row[key] - baseline[name][key]
-                errors.append(f"{name}.{key}: {row[key]} > {baseline[name][key]} (+{diff})")
+            if diff := row[key] - baseline[name][key]:
+                errors.append(f"{name}.{key}: {row[key]} != {baseline[name][key]} ({diff:+d})")
     return errors
-
-
-def _cell(val, base):
-    if base is None or val == base:
-        return str(val)
-    return f"{val} ({val - base:+d})"
-
-
-def format_table(measured, baseline=None):
-    lines = [
-        "| profile | total_in | system | tools | skills | msgs | reqs |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for name, row in measured.items():
-        base = (baseline or {}).get(name, {})
-        cells = " | ".join(_cell(row[k], base.get(k)) for k in METRICS)
-        lines.append(f"| {name} | {cells} |")
-    return "\n".join(lines)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="eval.overhead")
     p.add_argument("--baseline", type=Path, default=BASELINE_PATH)
     p.add_argument("--write-baseline", action="store_true")
-    p.add_argument("--model", default=MODEL)
     p.add_argument("--profile", action="append")
     a = p.parse_args(argv)
     profiles = (
         {k: (v or None) for k, v in (s.split("=", 1) for s in a.profile)} if a.profile else PROFILES
     )
-    measured = measure_profiles(profiles, model=a.model)
+    measured = measure_profiles(profiles)
     if a.write_baseline:
-        a.baseline.parent.mkdir(parents=True, exist_ok=True)
-        a.baseline.write_text(json.dumps({"model": a.model, "profiles": measured}, indent=2) + "\n")
-        print(format_table(measured))
+        a.baseline.write_text(json.dumps(measured, indent=2) + "\n")
         return
-    baseline = json.loads(a.baseline.read_text())["profiles"]
-    print(format_table(measured, baseline))
+    baseline = json.loads(a.baseline.read_text())
     if errors := check_ratchet(measured, baseline):
         print("\n".join(errors), file=sys.stderr)
         raise SystemExit(1)

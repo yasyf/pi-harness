@@ -65,9 +65,6 @@ def serve(plans, port=0):
             seen.setdefault(arm, []).append(body)
             self.answer(200, anthropic(body, plans[arm]))
 
-        def do_GET(self):
-            self.answer(404)
-
         def log_message(self, *a):
             pass
 
