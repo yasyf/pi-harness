@@ -161,7 +161,8 @@ def run_pi(prompt, model, profile, max_dollars, extra):
         raw = (p / "settings.json" if p.is_dir() else p).read_bytes() if p else b"{}"
         (Path(tmp) / "settings.json").write_bytes(raw)
         src = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent")
-        _copy_secret(src / "auth.json", Path(tmp) / "auth.json")
+        for f in ("auth.json", "models.json"):
+            _copy_secret(src / f, Path(tmp) / f)
         lines, dollars, stopped = [], 0.0, False
 
         def on_line(line):

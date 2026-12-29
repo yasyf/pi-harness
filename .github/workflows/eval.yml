@@ -23,3 +23,14 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm test
+  profile-overhead:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
+      - run: PATH="$PWD/node_modules/.bin:$PATH" uv run --python 3.13 python -m eval.overhead
+      - run: PATH="$PWD/node_modules/.bin:$PATH" uvx --python 3.13 pytest eval/tests/live_overhead.py
