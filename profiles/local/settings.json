@@ -2,7 +2,7 @@
   "$schema": "https://pi.dev/schemas/settings.schema.json",
   "cacheWarming": "streaming",
   "packages": [
-    "git:github.com/yasyf/cc-notes@e1e599f96c13",
+    "git:github.com/yasyf/cc-notes@c43624403aec",
     "git:github.com/yasyf/cc-context@772015ec067a",
     "git:github.com/yasyf/cc-unichat@e305411d435e",
     {
