@@ -11,7 +11,7 @@
       "skills": ["skills/cc-ui"]
     },
     {
-      "source": "git:github.com/yasyf/captain-hook@027711374b1a",
+      "source": "git:github.com/yasyf/captain-hook@9fabd4661f5f",
       "skills": []
     },
     "git:github.com/yasyf/pi-harness",
