@@ -4,7 +4,7 @@
   "defaultProjectTrust": "never",
   "quietStartup": true,
   "packages": [
-    "git:github.com/yasyf/cc-notes@c43624403aec",
+    "git:github.com/yasyf/cc-notes@5c7b9220ff0d",
     "git:github.com/yasyf/cc-context@772015ec067a",
     "git:github.com/yasyf/cc-unichat@e305411d435e",
     {
@@ -13,7 +13,7 @@
       "skills": ["skills/cc-ui"]
     },
     {
-      "source": "git:github.com/yasyf/captain-hook@60e5dffdf975",
+      "source": "git:github.com/yasyf/captain-hook@2d8fd866f1b0",
       "skills": []
     },
     "git:github.com/yasyf/pi-harness"
