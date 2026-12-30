@@ -131,15 +131,12 @@ def report_page(summary):
     k, arms = summary["k"], summary["arms"]
     cols, raw_rows, suite_line, cmds, inc = _table(summary)
     killed, not_run = sum(r["killed"] for r in arms), sum(r["not_run"] for r in arms)
-    warn = bool(summary["stopped"] or killed or not_run or not arms)
-    title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_1'])}' for r in arms) or 'no arms'}"
+    warn = bool(summary["stopped"] or killed or not_run)
+    title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_1'])}' for r in arms)}"
     title = title[:147] + "..." if len(title) > 150 else title
     status = suite_line + (f", {killed} killed, {not_run} not_run" if killed or not_run else "")
     nxt = "Inspect killed or skipped trials before comparing arms" if warn else "Compare arms below"
     glance = {"tone": "warn" if warn else "good", "status": status, "next": nxt}
-    if not arms:
-        blk = {"kind": "callout", "tone": "warn", "text": "No arms recorded."}
-        return {"title": title, "glance": glance, "blocks": [blk]}
     rows = [
         {"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w
         for r, w in zip(arms, raw_rows)
