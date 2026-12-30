@@ -8,26 +8,26 @@
     "requests_per_task": 2
   },
   "remote": {
-    "first_call_input_tokens": 2627,
+    "first_call_input_tokens": 2614,
     "system_prompt": 681,
     "tool_schemas": 1243,
-    "skills": 656,
+    "skills": 643,
     "messages": 47,
     "requests_per_task": 2
   },
   "local": {
-    "first_call_input_tokens": 12561,
+    "first_call_input_tokens": 12549,
     "system_prompt": 1105,
     "tool_schemas": 10195,
-    "skills": 1214,
+    "skills": 1202,
     "messages": 47,
     "requests_per_task": 2
   },
   "orchestrator": {
-    "first_call_input_tokens": 12561,
+    "first_call_input_tokens": 12549,
     "system_prompt": 1105,
     "tool_schemas": 10195,
-    "skills": 1214,
+    "skills": 1202,
     "messages": 47,
     "requests_per_task": 2
   }
