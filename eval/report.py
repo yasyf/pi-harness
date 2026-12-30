@@ -1,5 +1,4 @@
 import math
-from pathlib import Path
 import statistics
 
 EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".go", ".sh"}
@@ -94,7 +93,11 @@ def _pct(v):
     return "-" if v is None else f"{v * 100:.1f}%"
 
 
-def _table(summary):
+def _usd(v):
+    return "<$0.01" if 0 < v < 0.01 else f"${v:,.2f}"
+
+
+def format_report(summary):
     k, s = summary["k"], summary
     cols = ["arm", "model", "pass^1", *([] if k == 1 else [f"pass^{k}"]), *COLS]
     rows = []
@@ -111,36 +114,41 @@ def _table(summary):
         *([] if "loc" not in s else [f"loc({s['loc_path']})={s['loc']}"]),
         *([] if not s["stopped"] else [f"stopped={s['stopped']}"]),
     ]
-    cmds = [f"{r['arm']} ({r['model'] or '-'}): {r['command']}" for r in s["arms"]]
+    cmds = [f"arm {r['arm']} ({r['model'] or '-'}): {r['command']}" for r in s["arms"]]
     inc = [
-        f"{r['arm']} (<{k} graded): {', '.join(t)}"
+        f"incomplete {r['arm']} (<{k} graded): {', '.join(t)}"
         for r in s["arms"]
         if (t := r["incomplete_tasks"])
     ]
-    return cols, rows, ", ".join(parts), cmds, inc
-
-
-def format_report(summary):
-    cols, rows, suite_line, cmds, inc = _table(summary)
     hdr = ["| " + " | ".join(cols) + " |", "| " + " | ".join("---" for _ in cols) + " |"]
-    body = [*("| " + " | ".join(r) + " |" for r in rows), f"suite: {suite_line}"]
-    return "\n".join(hdr + body + [f"arm {c}" for c in cmds] + [f"incomplete {i}" for i in inc])
+    body = [*("| " + " | ".join(r) + " |" for r in rows), f"suite: {', '.join(parts)}"]
+    return "\n".join(hdr + body + cmds + inc)
 
 
 def report_page(summary):
-    k, arms = summary["k"], summary["arms"]
-    cols, raw_rows, suite_line, cmds, inc = _table(summary)
+    s = summary
+    k, tasks, arms = s["k"], s["tasks"], s["arms"]
     killed, not_run = sum(r["killed"] for r in arms), sum(r["not_run"] for r in arms)
-    warn = bool(summary["stopped"] or killed or not_run)
+    warn = bool(s["stopped"] or killed or not_run)
     title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_1'])}' for r in arms)}"
     title = title[:147] + "..." if len(title) > 150 else title
-    status = suite_line + (f", {killed} killed, {not_run} not_run" if killed or not_run else "")
-    nxt = "Inspect killed or skipped trials before comparing arms" if warn else "Compare arms below"
-    glance = {"tone": "warn" if warn else "good", "status": status, "next": nxt}
-    rows = [
-        {"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w
-        for r, w in zip(arms, raw_rows)
+    parts = [
+        f"{_usd(s['spent_dollars'])} in {s['elapsed_seconds']:.1f}s (k={k}, tasks={tasks})",
+        *([] if "loc" not in s else [f"{s['loc']} LOC"]),
+        *([] if not s["stopped"] else [f"stopped={s['stopped']}"]),
+        *([] if not killed else [f"{killed} killed"]),
+        *([] if not not_run else [f"{not_run} not_run"]),
     ]
+    nxt = "Inspect killed or skipped trials before comparing arms" if warn else "Compare arms below"
+    glance = {"tone": "warn" if warn else "good", "status": ", ".join(parts), "next": nxt}
+    cols = ["arm", "pass^1", *([] if k == 1 else [f"pass^{k}"]), "med_$", "total_$", "med_s"]
+    rows = []
+    for r in arms:
+        passes = [_pct(r["pass_1"]), *([] if k == 1 else [_pct(r["pass_k"])])]
+        passes[-1] += f" ({tasks - len(r['incomplete_tasks'])}/{tasks})"
+        w = [r["arm"], *passes, _usd(r["median_dollars"]), _usd(r["total_dollars"])]
+        w.append(f"{r['median_seconds']:.1f}s")
+        rows.append({"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w)
     series = (("pass_1", "pass^1"), *((("pass_k", f"pass^{k}"),) if k > 1 else ()))
     pass_d = [
         {"x": r["arm"], "y": round(r[f] * 100, 1), **({"series": lbl} if k > 1 else {})}
@@ -148,19 +156,13 @@ def report_page(summary):
         for f, lbl in series
         if r[f] is not None
     ]
-    dol = [{"x": r["arm"], "y": round(r["median_dollars"], 4)} for r in arms]
-    sec = [{"x": r["arm"], "y": round(r["median_seconds"], 1)} for r in arms]
-    charts = [*([("Pass rate", "%", pass_d)] if pass_d else []), ("Median dollars", "USD", dol)]
-    charts.append(("Median seconds", "s", sec))
     blocks = [{"kind": "table", "title": "Arms", "columns": cols, "rows": rows}]
-    for t, y, d in charts:
-        blocks.append({"kind": "chart", "title": t, "chartType": "bar", "yLabel": y, "data": d})
-    if inc:
+    if inc := [
+        f"{r['arm']} (<{k} graded): {', '.join(t)}" for r in arms if (t := r["incomplete_tasks"])
+    ]:
         note = {"kind": "callout", "title": "Incomplete tasks", "tone": "warn"}
         blocks.append(note | {"text": "\n".join(inc)})
-    cmd = {"kind": "code", "title": "Arm commands", "language": "sh", "fold": True}
-    return {
-        "title": title,
-        "glance": glance,
-        "blocks": [*blocks, cmd | {"source": "\n".join(cmds)}],
-    }
+    if pass_d:
+        chart = {"kind": "chart", "title": "Pass rate", "chartType": "bar", "yLabel": "%"}
+        blocks.append(chart | {"data": pass_d})
+    return {"title": title, "glance": glance, "blocks": blocks}

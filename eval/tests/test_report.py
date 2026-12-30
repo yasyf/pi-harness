@@ -627,3 +627,37 @@ def test_report_page_decisions_and_failure_modes() -> None:
         )
     )
     assert len(long_page["title"]) <= 150 and long_page["title"].endswith("...")
+
+
+def test_report_page_honest_pass_k_glance_and_columns(tmp_path: Path) -> None:
+    pkg = tmp_path / "local-pkg"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("x = 1\ny = 2\n")
+    suite = {
+        "k": 2,
+        "arms": {"base": "cmd-a", "cand": "cmd-b"},
+        "tasks": ["t1", "t2"],
+        "spent_dollars": 0.3764,
+        "elapsed_seconds": 12.5,
+        "stopped": None,
+        "trials": [
+            {"arm": "base", "model": "m1", "task": "t1", "trial": 0, "ok": True, "seconds": 2.0, "dollars": 0.004, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t1", "trial": 1, "ok": True, "seconds": 2.0, "dollars": 0.004, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t2", "trial": 0, "ok": False, "seconds": 4.0, "dollars": 0.004, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t2", "trial": 1, "ok": True, "seconds": 4.0, "dollars": 0.004, "killed": None},
+            {"arm": "cand", "model": "m1", "task": "t1", "trial": 0, "ok": True, "seconds": 1.0, "dollars": 0.08, "killed": None},
+            {"arm": "cand", "model": "m1", "task": "t1", "trial": 1, "ok": True, "seconds": 1.0, "dollars": 0.08, "killed": None},
+            {"arm": "cand", "model": "m1", "task": "t2", "trial": 0, "ok": False, "seconds": 3.0, "dollars": 0.10, "killed": "wall"},
+            {"arm": "cand", "model": "m1", "task": "t2", "trial": 1, "ok": True, "seconds": 3.0, "dollars": 0.10, "killed": None},
+        ],
+    }
+    page = report_page(summarize(suite, pkg))
+    status = page["glance"]["status"]
+    assert "$0.38" in status and "$0.3764" not in status
+    assert "2 LOC" in status and str(pkg) not in status
+    assert "1 killed" in status and "not_run" not in status
+    tbl = next(b for b in page["blocks"] if b["kind"] == "table")
+    assert tbl["columns"] == ["arm", "pass^1", "pass^2", "med_$", "total_$", "med_s"]
+    base_cells, cand_row = tbl["rows"]
+    assert base_cells[2] == "50.0% (2/2)" and base_cells[3] == "<$0.01" and base_cells[4] == "$0.02"
+    assert cand_row["cells"][2] == "100.0% (1/2)" and cand_row["cells"][3] == "$0.09"
