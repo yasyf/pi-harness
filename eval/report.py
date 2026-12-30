@@ -130,7 +130,7 @@ def report_page(summary):
     k, tasks, arms = s["k"], s["tasks"], s["arms"]
     killed, not_run = sum(r["killed"] for r in arms), sum(r["not_run"] for r in arms)
     warn = bool(s["stopped"] or killed or not_run)
-    title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_1'])}' for r in arms)}"
+    title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_k'])}' for r in arms)}"
     title = title[:147] + "..." if len(title) > 150 else title
     parts = [
         f"{_usd(s['spent_dollars'])} in {s['elapsed_seconds']:.1f}s (k={k}, tasks={tasks})",
