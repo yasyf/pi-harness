@@ -465,6 +465,7 @@ def test_report_page_decisions_and_failure_modes() -> None:
     assert page["glance"]["next"]
     tbl = next(b for b in page["blocks"] if b["kind"] == "table")
     assert "pass^2" in tbl["columns"]
+    assert page["title"] == "Eval: base 0.0%, cand 100.0%"
     assert all(isinstance(row, list) and len(row) == len(tbl["columns"]) for row in tbl["rows"])
     pass_chart = next(b for b in page["blocks"] if b.get("title") == "Pass rate")
     assert pass_chart["data"] == [
