@@ -94,7 +94,7 @@ def _pct(v):
 
 
 def _usd(v):
-    return "<$0.01" if 0 < v < 0.01 else f"${v:,.2f}"
+    return f"${v:.{1 - math.floor(math.log10(v))}f}" if 0 < v < 0.00995 else f"${v:,.2f}"
 
 
 def format_report(summary):
@@ -146,8 +146,8 @@ def report_page(summary):
     for r in arms:
         passes = [_pct(r["pass_1"]), *([] if k == 1 else [_pct(r["pass_k"])])]
         passes[-1] += f" ({tasks - len(r['incomplete_tasks'])}/{tasks})"
-        w = [r["arm"], *passes, _usd(r["median_dollars"]), _usd(r["total_dollars"])]
-        w.append(f"{r['median_seconds']:.1f}s")
+        w = [f"{r['arm']}: {r['model']}" if r["model"] else r["arm"], *passes]
+        w += [_usd(r["median_dollars"]), _usd(r["total_dollars"]), f"{r['median_seconds']:.1f}s"]
         rows.append({"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w)
     series = (("pass_1", "pass^1"), *((("pass_k", f"pass^{k}"),) if k > 1 else ()))
     pass_d = [
