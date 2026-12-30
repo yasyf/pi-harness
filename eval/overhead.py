@@ -12,9 +12,7 @@ from eval.stub import serve
 
 PROMPT = "Run echo ok and reply done."
 PLAN = ("echo ok",)
-PROFILES = {"{}": None} | {
-    k: str(Path(ROOT) / "profiles" / k) for k in ("remote", "local", "orchestrator")
-}
+PROFILES = {"{}": None, **{k: f"{ROOT}/profiles/{k}" for k in ("remote", "local", "orchestrator")}}
 METRICS = (
     "first_call_input_tokens system_prompt tool_schemas skills messages requests_per_task".split()
 )
@@ -47,11 +45,8 @@ def measure_requests(requests):
         "skills": _tokens(skills_text),
         "messages": _json_tokens(body.get("messages") or []),
     }
-    return {
-        "first_call_input_tokens": sum(parts.values()),
-        **parts,
-        "requests_per_task": len(requests),
-    }
+    head = {"first_call_input_tokens": sum(parts.values()), "requests_per_task": len(requests)}
+    return head | parts
 
 
 def measure_profiles(profiles=PROFILES):
@@ -64,28 +59,15 @@ def measure_profiles(profiles=PROFILES):
         with tempfile.TemporaryDirectory(prefix="eval-overhead-") as tmp:
             base = Path(tmp)
             home, work = base / "home", base / "work"
-            home.mkdir()
-            work.mkdir()
+            home.mkdir(), work.mkdir()
+            base_cmd = [sys.executable, "-m", "eval.arms", "pi", "--prompt", PROMPT]
+            base_cmd += ["--model", "anthropic/claude-opus-5-6"]
             for name, profile in profiles.items():
-                slug = slugs[name]
-                src = base / f"src-{slug}"
+                slug, src = slugs[name], base / f"src-{slugs[name]}"
                 src.mkdir()
-                url = f"http://127.0.0.1:{port}/{slug}"
-                (src / "models.json").write_text(
-                    json.dumps({"providers": {"anthropic": {"baseUrl": url}}})
-                )
-                cmd = [
-                    sys.executable,
-                    "-m",
-                    "eval.arms",
-                    "pi",
-                    "--model",
-                    "anthropic/claude-opus-5-6",
-                    "--prompt",
-                    PROMPT,
-                ]
-                if profile is not None:
-                    cmd.extend(["--profile", str(profile)])
+                cfg = {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{port}/{slug}"}}}
+                (src / "models.json").write_text(json.dumps(cfg))
+                cmd = base_cmd + (["--profile", str(profile)] if profile else [])
                 env = {k: v for k, v in os.environ.items() if k != "PI_OFFLINE"} | {
                     "HOME": str(home),
                     "CAPT_HOOKD_SOCKET": "",
@@ -101,10 +83,8 @@ def measure_profiles(profiles=PROFILES):
                 lines = [s for s in proc.stdout.splitlines() if s.strip()]
                 res = json.loads(lines[-1]) if lines else {}
                 if proc.returncode != 0 or not res.get("ok") or "failed to install" in proc.stderr:
-                    raise RuntimeError(
-                        f"profile {name} failed (rc={proc.returncode}, ok={res.get('ok')}): "
-                        f"{proc.stderr.strip()}"
-                    )
+                    msg = f"profile {name} failed (rc={proc.returncode}, ok={res.get('ok')}): {proc.stderr.strip()}"
+                    raise RuntimeError(msg)
                 results[name] = measure_requests(seen[slug])
     finally:
         srv.shutdown()
@@ -113,12 +93,12 @@ def measure_profiles(profiles=PROFILES):
 
 
 def check_ratchet(measured, baseline):
-    errors = []
-    for name, row in measured.items():
-        for key in METRICS:
-            if diff := row[key] - baseline[name][key]:
-                errors.append(f"{name}.{key}: {row[key]} != {baseline[name][key]} ({diff:+d})")
-    return errors
+    return [
+        f"{name}.{key}: {row[key]} != {baseline[name][key]} ({diff:+d})"
+        for name, row in measured.items()
+        for key in METRICS
+        if (diff := row[key] - baseline[name][key])
+    ]
 
 
 def main(argv=None):

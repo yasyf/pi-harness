@@ -8,26 +8,15 @@ def sse(rows):
 
 
 def anthropic(body, plan):
-    said = [
-        b
-        for m in body["messages"]
-        if isinstance(m["content"], list)
-        for b in m["content"]
-        if b.get("type") == "tool_result"
-    ]
-    n = len({b["tool_use_id"] for b in said})
+    ms = (c for m in body["messages"] if isinstance(c := m["content"], list))
+    n = len({b["tool_use_id"] for c in ms for b in c if b.get("type") == "tool_result"})
     name = next((t["name"] for t in body.get("tools") or [] if t["name"].lower() == "bash"), None)
     tool = bool(name and n < len(plan))
-    block = (
-        {"type": "tool_use", "id": f"toolu_{n}", "name": name, "input": {}}
-        if tool
-        else {"type": "text", "text": ""}
-    )
-    delta = (
-        {"type": "input_json_delta", "partial_json": json.dumps({"command": plan[n]})}
-        if tool
-        else {"type": "text_delta", "text": "done"}
-    )
+    if tool:
+        block = {"type": "tool_use", "id": f"toolu_{n}", "name": name, "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": plan[n]})}
+    else:
+        block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": "done"}
     msg = {"id": f"msg_{n}", "type": "message", "role": "assistant", "model": body["model"]}
     msg |= {"content": [], "stop_reason": None, "stop_sequence": None}
     msg |= {"usage": {"input_tokens": 1, "output_tokens": 1}}

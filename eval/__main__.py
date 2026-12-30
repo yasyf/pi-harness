@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
-from eval.report import format_report, summarize
+from eval.report import format_report, report_page, summarize
 from eval.runner import run_suite
 
 
@@ -26,7 +26,10 @@ def main(argv=None):
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps({"suite": suite, "summary": summary}, indent=2))
+    page_path = Path(suite["run_dir"]) / "report.page.json"
+    page_path.write_text(json.dumps(report_page(summary), indent=2))
     print(format_report(summary))
+    print(f"page: {page_path}")
 
 
 if __name__ == "__main__":

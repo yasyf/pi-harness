@@ -5,6 +5,7 @@ import statistics
 EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".go", ".sh"}
 SKIP = {"tests", "test", "__pycache__", "node_modules", ".git", "dist", ".venv"}
 MED = "seconds input_tokens output_tokens cache_read_tokens cache_write_tokens dollars".split()
+COLS = "killed not_run flip rerun med_s med_api med_in med_out med_cache med_cw cw_$% med_$ total_$".split()
 
 
 def _med(vals, default=0.0):
@@ -52,16 +53,14 @@ def summarize(suite, loc_path=None):
     for arm, cmd in arms.items():
         ts = [r for r in suite["trials"] if r["arm"] == arm]
         graded = [r for r in ts if not r["killed"]]
-        runs = [
-            run
-            for i in range(k)
-            if (run := {r["task"]: bool(r["ok"]) for r in graded if r["trial"] == i})
-        ]
+        runs = [{t["task"]: bool(t["ok"]) for t in graded if t["trial"] == i} for i in range(k)]
+        runs = [r for r in runs if r]
         outcomes = {t: [bool(r["ok"]) for r in graded if r["task"] == t] for t in task_ids}
         models = sorted({str(r["model"]) for r in ts if r.get("model")})
         total_dollars = round(sum(r["dollars"] for r in ts), 6)
         cw_dollars = round(sum(r.get("cache_write_dollars", 0.0) for r in ts), 6)
         cw_share = cw_dollars / total_dollars if total_dollars > 0 else None
+        api_s = [r["api_seconds"] for r in ts if r.get("api_seconds") is not None]
         rows.append(
             {
                 "arm": arm,
@@ -77,9 +76,7 @@ def summarize(suite, loc_path=None):
                 "flip_rate": None if base is None else flip_rate(runs, base),
                 "rerun_flip_rate": flip_rate(runs),
                 **{f"median_{m}": _med([r.get(m, 0) for r in ts]) for m in MED},
-                "median_api_seconds": _med(
-                    [r["api_seconds"] for r in ts if r.get("api_seconds") is not None], None
-                ),
+                "median_api_seconds": _med(api_s, None),
                 "cache_write_dollars": cw_dollars,
                 "cache_write_dollar_share": cw_share,
                 "total_dollars": total_dollars,
@@ -87,56 +84,86 @@ def summarize(suite, loc_path=None):
         )
         if base is None:
             base = runs
-    out = {
-        "k": k,
-        "tasks": len(task_ids),
-        "spent_dollars": suite["spent_dollars"],
-        "elapsed_seconds": suite["elapsed_seconds"],
-        "stopped": suite["stopped"],
-        "arms": rows,
-    }
-    return out | (
-        {"loc_path": str(loc_path), "loc": count_loc(loc_path)} if loc_path is not None else {}
-    )
+    out = {x: suite[x] for x in ("spent_dollars", "elapsed_seconds", "stopped")}
+    out |= {"k": k, "tasks": len(task_ids), "arms": rows}
+    loc = {"loc_path": str(loc_path), "loc": count_loc(loc_path)} if loc_path is not None else {}
+    return out | loc
+
+
+def _pct(v):
+    return "-" if v is None else f"{v * 100:.1f}%"
+
+
+def _table(summary):
+    k, s = summary["k"], summary
+    cols = ["arm", "model", "pass^1", *([] if k == 1 else [f"pass^{k}"]), *COLS]
+    rows = []
+    for r in s["arms"]:
+        api = "-" if (v := r.get("median_api_seconds")) is None else f"{v:.1f}s"
+        pk = [] if k == 1 else [_pct(r["pass_k"])]
+        a = [r["arm"], r["model"] or "-", _pct(r["pass_1"]), *pk, str(r["killed"])]
+        b = [str(r["not_run"]), _pct(r["flip_rate"]), _pct(r["rerun_flip_rate"])]
+        c = [f"{r['median_seconds']:.1f}s", api, *(f"{r[f'median_{m}']:.0f}" for m in MED[1:5])]
+        cw = _pct(r.get("cache_write_dollar_share"))
+        rows.append(a + b + c + [cw, f"${r['median_dollars']:.4f}", f"${r['total_dollars']:.4f}"])
+    parts = [
+        f"${s['spent_dollars']:.4f} in {s['elapsed_seconds']:.1f}s (k={k}, tasks={s['tasks']})",
+        *([] if "loc" not in s else [f"loc({s['loc_path']})={s['loc']}"]),
+        *([] if not s["stopped"] else [f"stopped={s['stopped']}"]),
+    ]
+    cmds = [f"{r['arm']} ({r['model'] or '-'}): {r['command']}" for r in s["arms"]]
+    inc = [
+        f"{r['arm']} (<{k} graded): {', '.join(t)}"
+        for r in s["arms"]
+        if (t := r["incomplete_tasks"])
+    ]
+    return cols, rows, ", ".join(parts), cmds, inc
 
 
 def format_report(summary):
-    k = summary["k"]
+    cols, rows, suite_line, cmds, inc = _table(summary)
+    hdr = ["| " + " | ".join(cols) + " |", "| " + " | ".join("---" for _ in cols) + " |"]
+    body = [*("| " + " | ".join(r) + " |" for r in rows), f"suite: {suite_line}"]
+    return "\n".join(hdr + body + [f"arm {c}" for c in cmds] + [f"incomplete {i}" for i in inc])
 
-    def pct(v):
-        return "-" if v is None else f"{v * 100:.1f}%"
 
-    def sec(v):
-        return "-" if v is None else f"{v:.1f}s"
-
-    pk_hdr = "" if k == 1 else f" pass^{k} |"
-    pk_sep = "" if k == 1 else " --- |"
-    lines = [
-        f"| arm | model | pass^1 |{pk_hdr} killed | not_run | flip | rerun"
-        " | med_s | med_api | med_in | med_out | med_cache | med_cw | cw_$% | med_$ | total_$ |",
-        f"| --- | --- | --- |{pk_sep}" + " --- |" * 13,
+def report_page(summary):
+    k, arms = summary["k"], summary["arms"]
+    cols, raw_rows, suite_line, cmds, inc = _table(summary)
+    killed, not_run = sum(r["killed"] for r in arms), sum(r["not_run"] for r in arms)
+    warn = bool(summary["stopped"] or killed or not_run or not arms)
+    title = f"Eval: {', '.join(f'{r['arm']} {_pct(r['pass_1'])}' for r in arms) or 'no arms'}"
+    title = title[:147] + "..." if len(title) > 150 else title
+    status = suite_line + (f", {killed} killed, {not_run} not_run" if killed or not_run else "")
+    nxt = "Inspect killed or skipped trials before comparing arms" if warn else "Compare arms below"
+    glance = {"tone": "warn" if warn else "good", "status": status, "next": nxt}
+    if not arms:
+        blk = {"kind": "callout", "tone": "warn", "text": "No arms recorded."}
+        return {"title": title, "glance": glance, "blocks": [blk]}
+    rows = [
+        {"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w
+        for r, w in zip(arms, raw_rows)
     ]
-    for r in summary["arms"]:
-        pk_val = "" if k == 1 else f" {pct(r['pass_k'])} |"
-        lines.append(
-            f"| {r['arm']} | {r['model'] or '-'} | {pct(r['pass_1'])} |{pk_val}"
-            f" {r['killed']} | {r['not_run']} | {pct(r['flip_rate'])} | {pct(r['rerun_flip_rate'])}"
-            f" | {r['median_seconds']:.1f}s | {sec(r.get('median_api_seconds'))}"
-            f" | {r['median_input_tokens']:.0f}"
-            f" | {r['median_output_tokens']:.0f} | {r['median_cache_read_tokens']:.0f}"
-            f" | {r['median_cache_write_tokens']:.0f} | {pct(r.get('cache_write_dollar_share'))}"
-            f" | ${r['median_dollars']:.4f} | ${r['total_dollars']:.4f} |"
-        )
-    parts = [
-        f"suite: ${summary['spent_dollars']:.4f} in {summary['elapsed_seconds']:.1f}s (k={k}, tasks={summary['tasks']})",
-        *([] if "loc" not in summary else [f"loc({summary['loc_path']})={summary['loc']}"]),
-        *([] if not summary["stopped"] else [f"stopped={summary['stopped']}"]),
+    series = (("pass_1", "pass^1"), *((("pass_k", f"pass^{k}"),) if k > 1 else ()))
+    pass_d = [
+        {"x": r["arm"], "y": round(r[f] * 100, 1), **({"series": lbl} if k > 1 else {})}
+        for r in arms
+        for f, lbl in series
+        if r[f] is not None
     ]
-    lines.append(", ".join(parts))
-    lines.extend(f"arm {r['arm']} ({r['model'] or '-'}): {r['command']}" for r in summary["arms"])
-    lines.extend(
-        f"incomplete {r['arm']} (<{k} graded): {', '.join(r['incomplete_tasks'])}"
-        for r in summary["arms"]
-        if r["incomplete_tasks"]
-    )
-    return "\n".join(lines)
+    dol = [{"x": r["arm"], "y": round(r["median_dollars"], 4)} for r in arms]
+    sec = [{"x": r["arm"], "y": round(r["median_seconds"], 1)} for r in arms]
+    charts = [*([("Pass rate", "%", pass_d)] if pass_d else []), ("Median dollars", "USD", dol)]
+    charts.append(("Median seconds", "s", sec))
+    blocks = [{"kind": "table", "title": "Arms", "columns": cols, "rows": rows}]
+    for t, y, d in charts:
+        blocks.append({"kind": "chart", "title": t, "chartType": "bar", "yLabel": y, "data": d})
+    if inc:
+        note = {"kind": "callout", "title": "Incomplete tasks", "tone": "warn"}
+        blocks.append(note | {"text": "\n".join(inc)})
+    cmd = {"kind": "code", "title": "Arm commands", "language": "sh", "fold": True}
+    return {
+        "title": title,
+        "glance": glance,
+        "blocks": [*blocks, cmd | {"source": "\n".join(cmds)}],
+    }

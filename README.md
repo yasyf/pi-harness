@@ -41,6 +41,8 @@ pi --agent-dir /path/to/agent-dir --session-dir ~/.pi/agent/sessions
 
 On a fresh remote box, copy `profiles/remote/settings.json` into the box's agent directory and provide model credentials through environment variables.
 
+`pi-web-access`'s search-review page listens on loopback by default. To reach it over a tailnet, set `curatorRemote` with `bind` set to the machine's tailnet address in `pi-web-access`'s own `web-search.json` (setting `curatorRemote` to `true` binds every interface). Because the address differs per machine and lives in that package's config, shared profiles do not set it.
+
 ## Layering private repository config
 
 Keep public profiles generic. A private repository adds its own packages, filters, and instructions in project-scoped files that pi merges natively:
@@ -58,7 +60,7 @@ Keep public profiles generic. A private repository adds its own packages, filter
        {
          "source": "git:github.com/yasyf/cc-present",
          "autoload": false,
-         "extensions": ["+extensions/ask.ts"]
+         "extensions": ["+pi/ask.ts"]
        }
      ]
    }
@@ -106,6 +108,7 @@ Set `--run-dollars` to about 5x the costliest arm's median (for example `5`) so 
 - A trial stopped by `--run-dollars` or `--run-seconds` is reported under `killed`, never as a failure, and records the spend measured up to the kill (if a wall-killed `claude` trial emits no final `result` event, spend uses the built-in rate table; `claude` cache-write dollar share also uses that rate table).
 - A trial that would start with less than `--run-dollars` left in `--suite-dollars` or less than `--run-seconds` left in `--suite-seconds` does not run and is reported under `not_run`.
 - The `--out` report JSON records `run_dir`, `caps` (`run_dollars`, `run_seconds`, `suite_dollars`, `suite_seconds`), arm templates, and each trial's full `arm_command`, `stream_path`, `stderr_path`, and summed `api_seconds` from the stream (`api_seconds` can exceed wall `seconds` when API calls run in parallel; a killed `claude` trial with no `result` event reports `null`).
+- Beside the Markdown table on stdout, the runner writes a cc-ui page to `<run-dir>/report.page.json` and ends stdout with `page: <path>`.
 
 ```sh
 python3 -m eval \
@@ -122,3 +125,17 @@ python3 -m eval \
   --loc-path eval \
   --out report.json
 ```
+
+#### Publishing and sharing the report page
+
+- **Outside a `ccu` lane (`local` or `orchestrator`):** publish `<run-dir>/report.page.json` with a fixed page name (never the session's own id; add `--new` only if it refuses), then send the link in a `cc-slack` status DM:
+
+  ```sh
+  cc-present show run/report.page.json --session eval-report
+  cc-slack dm-status --card '{"status":"done","title":"Eval report","body":"<tailnet-link>"}'
+  ```
+
+  Give the `tailnet:` link. Give `url:` only when no `tailnet:` line prints, and say it opens only on this machine.
+- **Inside a `ccu` lane:** publish with `ccu page <lane> "$(cat run/report.page.json)"` (refresh in place with `--page <id>`) and send the link with `ccu say`.
+- **Refreshing:** rewrite the same file (rerun with the same `--run-dir`) and run the same `cc-present show` command. `update-block` is only for boards whose block ids the agent wrote.
+- **Updates and questions:** Every update carries the link; when nothing changed, send none. Questions stay on `cc-present`'s own question cards.
