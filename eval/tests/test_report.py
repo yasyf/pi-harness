@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.report import count_loc, flip_rate, format_report, pass_pow_k, report_page, summarize
+from eval.report import _usd, count_loc, flip_rate, format_report, pass_pow_k, report_page, summarize
 
 
 def test_pass_pow_k() -> None:
@@ -656,8 +656,11 @@ def test_report_page_honest_pass_k_glance_and_columns(tmp_path: Path) -> None:
     assert "$0.38" in status and "$0.3764" not in status
     assert "2 LOC" in status and str(pkg) not in status
     assert "not_run" not in status
-    tbl = next(b for b in page["blocks"] if b["kind"] == "table")
-    assert tbl["columns"] == ["arm", "pass^1", "pass^2", "med_$", "total_$", "med_s"]
+    tbl, models, incomplete = page["blocks"][:3]
+    assert tbl["columns"] == ["arm", "pass^2", "med_$", "total_$", "graded", "pass^1", "med_s"]
     base_cells, cand_row = tbl["rows"]
-    assert base_cells == ["base: m1", "75.0%", "50.0% (2/2)", "$0.00042", "$0.0017", "3.0s"]
-    assert cand_row["cells"][:4] == ["cand: m2", "100.0%", "100.0% (1/2)", "$0.09"]
+    assert base_cells == ["base", "50.0%", "$0.00042", "$0.0017", "2/2 tasks", "75.0%", "3.0s"]
+    assert cand_row["cells"] == ["cand", "100.0%", "$0.09", "$0.36", "1/2 tasks", "100.0%", "2.0s"]
+    assert models == {"kind": "text", "text": "base: m1\ncand: m2"}
+    assert incomplete["kind"] == "callout" and incomplete["title"] == "Incomplete tasks"
+    assert _usd(0.000995) == "$0.0010"

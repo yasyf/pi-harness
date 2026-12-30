@@ -94,7 +94,7 @@ def _pct(v):
 
 
 def _usd(v):
-    return f"${v:.{1 - math.floor(math.log10(v))}f}" if 0 < v < 0.00995 else f"${v:,.2f}"
+    return f"${v:.{1 - int(f'{v:.1e}'.split('e')[1])}f}" if 0 < v < 0.00995 else f"${v:,.2f}"
 
 
 def format_report(summary):
@@ -141,13 +141,13 @@ def report_page(summary):
     ]
     nxt = "Inspect killed or skipped trials before comparing arms" if warn else "Compare arms below"
     glance = {"tone": "warn" if warn else "good", "status": ", ".join(parts), "next": nxt}
-    cols = ["arm", "pass^1", *([] if k == 1 else [f"pass^{k}"]), "med_$", "total_$", "med_s"]
+    p1 = ["pass^1"] if k > 1 else []
+    cols = ["arm", f"pass^{k}", "med_$", "total_$", "graded", *p1, "med_s"]
     rows = []
     for r in arms:
-        passes = [_pct(r["pass_1"]), *([] if k == 1 else [_pct(r["pass_k"])])]
-        passes[-1] += f" ({tasks - len(r['incomplete_tasks'])}/{tasks})"
-        w = [f"{r['arm']}: {r['model']}" if r["model"] else r["arm"], *passes]
-        w += [_usd(r["median_dollars"]), _usd(r["total_dollars"]), f"{r['median_seconds']:.1f}s"]
+        graded = f"{tasks - len(r['incomplete_tasks'])}/{tasks} tasks"
+        w = [r["arm"], _pct(r["pass_k"]), _usd(r["median_dollars"]), _usd(r["total_dollars"])]
+        w += [graded, *([_pct(r["pass_1"])] if k > 1 else []), f"{r['median_seconds']:.1f}s"]
         rows.append({"cells": w, "tone": "warn"} if r["killed"] or r["not_run"] else w)
     series = (("pass_1", "pass^1"), *((("pass_k", f"pass^{k}"),) if k > 1 else ()))
     pass_d = [
@@ -157,6 +157,8 @@ def report_page(summary):
         if r[f] is not None
     ]
     blocks = [{"kind": "table", "title": "Arms", "columns": cols, "rows": rows}]
+    if models := [f"{r['arm']}: {r['model']}" for r in arms if r["model"]]:
+        blocks.append({"kind": "text", "text": "\n".join(models)})
     if inc := [
         f"{r['arm']} (<{k} graded): {', '.join(t)}" for r in arms if (t := r["incomplete_tasks"])
     ]:
