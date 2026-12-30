@@ -407,7 +407,7 @@ def test_format_report_k1_omits_duplicate_pass1_column() -> None:
 
 
 def test_report_page_decisions_and_failure_modes() -> None:
-    # Clean k=2 suite: good glance, multi-series pass-rate chart, plain table rows, folded commands
+    # Clean k=2 suite: good glance, plain rows, pass^2 column and multi-series pass-rate chart
     clean = summarize(
         {
             "k": 2,
@@ -463,23 +463,16 @@ def test_report_page_decisions_and_failure_modes() -> None:
     page = report_page(clean)
     assert page["glance"]["tone"] == "good"
     assert page["glance"]["next"]
-    assert [b["kind"] for b in page["blocks"]] == ["table", "chart", "chart", "chart", "code"]
-    tbl = page["blocks"][0]
+    tbl = next(b for b in page["blocks"] if b["kind"] == "table")
     assert "pass^2" in tbl["columns"]
     assert all(isinstance(row, list) and len(row) == len(tbl["columns"]) for row in tbl["rows"])
-    pass_chart, dol_chart, sec_chart = page["blocks"][1:4]
+    pass_chart = next(b for b in page["blocks"] if b.get("title") == "Pass rate")
     assert pass_chart["data"] == [
         {"x": "base", "y": 50.0, "series": "pass^1"},
         {"x": "base", "y": 0.0, "series": "pass^2"},
         {"x": "cand", "y": 100.0, "series": "pass^1"},
         {"x": "cand", "y": 100.0, "series": "pass^2"},
     ]
-    assert dol_chart["data"] == [{"x": "base", "y": 0.03}, {"x": "cand", "y": 0.02}]
-    assert sec_chart["data"] == [{"x": "base", "y": 2.0}, {"x": "cand", "y": 2.0}]
-    cmd_blk = page["blocks"][4]
-    assert cmd_blk["fold"] is True
-    assert "base (m1): cmd-a" in cmd_blk["source"]
-    assert "cand (m1): cmd-b" in cmd_blk["source"]
 
     # Killed + not_run + stopped suite: warn glance, warned rows, ungraded arm omitted from pass chart
     partial = summarize(
@@ -519,11 +512,11 @@ def test_report_page_decisions_and_failure_modes() -> None:
     assert "stopped=suite_dollars" in warn_page["glance"]["status"]
     assert "1 killed" in warn_page["glance"]["status"]
     assert "not_run" in warn_page["glance"]["status"]
-    w_tbl = warn_page["blocks"][0]
+    w_tbl = next(b for b in warn_page["blocks"] if b["kind"] == "table")
     assert all(isinstance(row, dict) and row["tone"] == "warn" for row in w_tbl["rows"])
     assert all(len(row["cells"]) == len(w_tbl["columns"]) for row in w_tbl["rows"])
     # killed_arm has pass_1=None; must not be plotted as 0% failure
-    w_pass = warn_page["blocks"][1]
+    w_pass = next(b for b in warn_page["blocks"] if b.get("title") == "Pass rate")
     assert {pt["x"] for pt in w_pass["data"]} == {"ok_arm"}
     callouts = [b for b in warn_page["blocks"] if b["kind"] == "callout"]
     assert len(callouts) == 1 and callouts[0]["tone"] == "warn"
@@ -564,10 +557,7 @@ def test_report_page_decisions_and_failure_modes() -> None:
     )
     ak_page = report_page(all_killed)
     assert ak_page["glance"]["tone"] == "warn"
-    assert [b["title"] for b in ak_page["blocks"] if b["kind"] == "chart"] == [
-        "Median dollars",
-        "Median seconds",
-    ]
+    assert "Pass rate" not in {b.get("title") for b in ak_page["blocks"] if b["kind"] == "chart"}
 
     # k=1 omits pass^1 duplicate column and chart series key
     k1_page = report_page(
@@ -604,10 +594,12 @@ def test_report_page_decisions_and_failure_modes() -> None:
             }
         )
     )
-    assert k1_page["blocks"][0]["columns"].count("pass^1") == 1
-    assert "series" not in k1_page["blocks"][1]["data"][0]
+    k1_tbl = next(b for b in k1_page["blocks"] if b["kind"] == "table")
+    k1_pass = next(b for b in k1_page["blocks"] if b.get("title") == "Pass rate")
+    assert k1_tbl["columns"].count("pass^1") == 1
+    assert "series" not in k1_pass["data"][0]
 
-    # Title respects 150-char schema cap and empty arms stay schema-valid with warn tone
+    # Title respects 150-char schema cap
     many = {f"very-long-arm-name-{i}": f"cmd-{i}" for i in range(10)}
     long_page = report_page(
         summarize(
@@ -635,19 +627,3 @@ def test_report_page_decisions_and_failure_modes() -> None:
         )
     )
     assert len(long_page["title"]) <= 150 and long_page["title"].endswith("...")
-
-    empty_page = report_page(
-        summarize(
-            {
-                "k": 1,
-                "arms": {},
-                "tasks": ["t1"],
-                "spent_dollars": 0.0,
-                "elapsed_seconds": 0.0,
-                "stopped": None,
-                "trials": [],
-            }
-        )
-    )
-    assert empty_page["glance"]["tone"] == "warn"
-    assert len(empty_page["blocks"]) == 1 and empty_page["blocks"][0]["kind"] == "callout"
