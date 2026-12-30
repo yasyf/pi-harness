@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.report import count_loc, flip_rate, format_report, pass_pow_k, summarize
+from eval.report import count_loc, flip_rate, format_report, pass_pow_k, report_page, summarize
 
 
 def test_pass_pow_k() -> None:
@@ -404,3 +404,250 @@ def test_format_report_k1_omits_duplicate_pass1_column() -> None:
     zero_summary = summarize(zero_suite)
     assert zero_summary["arms"][0]["cache_write_dollar_share"] is None
     assert "| 0 | - | $0.0000 | $0.0000 |" in format_report(zero_summary)
+
+
+def test_report_page_decisions_and_failure_modes() -> None:
+    # Clean k=2 suite: good glance, multi-series pass-rate chart, plain table rows, folded commands
+    clean = summarize(
+        {
+            "k": 2,
+            "arms": {"base": "cmd-a", "cand": "cmd-b"},
+            "tasks": ["t1"],
+            "spent_dollars": 0.1,
+            "elapsed_seconds": 4.0,
+            "stopped": None,
+            "trials": [
+                {
+                    "arm": "base",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": True,
+                    "seconds": 1.0,
+                    "dollars": 0.02,
+                    "killed": None,
+                },
+                {
+                    "arm": "base",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 1,
+                    "ok": False,
+                    "seconds": 3.0,
+                    "dollars": 0.04,
+                    "killed": None,
+                },
+                {
+                    "arm": "cand",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": True,
+                    "seconds": 2.0,
+                    "dollars": 0.02,
+                    "killed": None,
+                },
+                {
+                    "arm": "cand",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 1,
+                    "ok": True,
+                    "seconds": 2.0,
+                    "dollars": 0.02,
+                    "killed": None,
+                },
+            ],
+        }
+    )
+    page = report_page(clean)
+    assert page["glance"]["tone"] == "good"
+    assert page["glance"]["next"]
+    assert [b["kind"] for b in page["blocks"]] == ["table", "chart", "chart", "chart", "code"]
+    tbl = page["blocks"][0]
+    assert "pass^2" in tbl["columns"]
+    assert all(isinstance(row, list) and len(row) == len(tbl["columns"]) for row in tbl["rows"])
+    pass_chart, dol_chart, sec_chart = page["blocks"][1:4]
+    assert pass_chart["data"] == [
+        {"x": "base", "y": 50.0, "series": "pass^1"},
+        {"x": "base", "y": 0.0, "series": "pass^2"},
+        {"x": "cand", "y": 100.0, "series": "pass^1"},
+        {"x": "cand", "y": 100.0, "series": "pass^2"},
+    ]
+    assert dol_chart["data"] == [{"x": "base", "y": 0.03}, {"x": "cand", "y": 0.02}]
+    assert sec_chart["data"] == [{"x": "base", "y": 2.0}, {"x": "cand", "y": 2.0}]
+    cmd_blk = page["blocks"][4]
+    assert cmd_blk["fold"] is True
+    assert "base (m1): cmd-a" in cmd_blk["source"]
+    assert "cand (m1): cmd-b" in cmd_blk["source"]
+
+    # Killed + not_run + stopped suite: warn glance, warned rows, ungraded arm omitted from pass chart
+    partial = summarize(
+        {
+            "k": 2,
+            "arms": {"ok_arm": "cmd-a", "killed_arm": "cmd-b"},
+            "tasks": ["t1", "t2"],
+            "spent_dollars": 0.15,
+            "elapsed_seconds": 3.0,
+            "stopped": "suite_dollars",
+            "trials": [
+                {
+                    "arm": "ok_arm",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": True,
+                    "seconds": 1.0,
+                    "dollars": 0.02,
+                    "killed": None,
+                },
+                {
+                    "arm": "killed_arm",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": False,
+                    "seconds": 1.0,
+                    "dollars": 0.05,
+                    "killed": "wall",
+                },
+            ],
+        }
+    )
+    warn_page = report_page(partial)
+    assert warn_page["glance"]["tone"] == "warn"
+    assert "stopped=suite_dollars" in warn_page["glance"]["status"]
+    assert "1 killed" in warn_page["glance"]["status"]
+    assert "not_run" in warn_page["glance"]["status"]
+    w_tbl = warn_page["blocks"][0]
+    assert all(isinstance(row, dict) and row["tone"] == "warn" for row in w_tbl["rows"])
+    assert all(len(row["cells"]) == len(w_tbl["columns"]) for row in w_tbl["rows"])
+    # killed_arm has pass_1=None; must not be plotted as 0% failure
+    w_pass = warn_page["blocks"][1]
+    assert {pt["x"] for pt in w_pass["data"]} == {"ok_arm"}
+    callouts = [b for b in warn_page["blocks"] if b["kind"] == "callout"]
+    assert len(callouts) == 1 and callouts[0]["tone"] == "warn"
+    assert "ok_arm (<2 graded): t1, t2" in callouts[0]["text"]
+
+    # Every arm all-killed: omit pass-rate chart so chart data is never empty
+    all_killed = summarize(
+        {
+            "k": 1,
+            "arms": {"a": "cmd-a", "b": "cmd-b"},
+            "tasks": ["t1"],
+            "spent_dollars": 0.1,
+            "elapsed_seconds": 2.0,
+            "stopped": None,
+            "trials": [
+                {
+                    "arm": "a",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": False,
+                    "seconds": 1.0,
+                    "dollars": 0.05,
+                    "killed": "wall",
+                },
+                {
+                    "arm": "b",
+                    "model": "m1",
+                    "task": "t1",
+                    "trial": 0,
+                    "ok": False,
+                    "seconds": 1.0,
+                    "dollars": 0.05,
+                    "killed": "dollars",
+                },
+            ],
+        }
+    )
+    ak_page = report_page(all_killed)
+    assert ak_page["glance"]["tone"] == "warn"
+    assert [b["title"] for b in ak_page["blocks"] if b["kind"] == "chart"] == [
+        "Median dollars",
+        "Median seconds",
+    ]
+
+    # k=1 omits pass^1 duplicate column and chart series key
+    k1_page = report_page(
+        summarize(
+            {
+                "k": 1,
+                "arms": {"pi": "cmd-a", "claude": "cmd-b"},
+                "tasks": ["t1"],
+                "spent_dollars": 0.1,
+                "elapsed_seconds": 2.0,
+                "stopped": None,
+                "trials": [
+                    {
+                        "arm": "pi",
+                        "model": "m1",
+                        "task": "t1",
+                        "trial": 0,
+                        "ok": True,
+                        "seconds": 1.0,
+                        "dollars": 0.04,
+                        "killed": None,
+                    },
+                    {
+                        "arm": "claude",
+                        "model": "m1",
+                        "task": "t1",
+                        "trial": 0,
+                        "ok": False,
+                        "seconds": 2.0,
+                        "dollars": 0.06,
+                        "killed": None,
+                    },
+                ],
+            }
+        )
+    )
+    assert k1_page["blocks"][0]["columns"].count("pass^1") == 1
+    assert "series" not in k1_page["blocks"][1]["data"][0]
+
+    # Title respects 150-char schema cap and empty arms stay schema-valid with warn tone
+    many = {f"very-long-arm-name-{i}": f"cmd-{i}" for i in range(10)}
+    long_page = report_page(
+        summarize(
+            {
+                "k": 1,
+                "arms": many,
+                "tasks": ["t1"],
+                "spent_dollars": 0.0,
+                "elapsed_seconds": 1.0,
+                "stopped": None,
+                "trials": [
+                    {
+                        "arm": a,
+                        "model": "m1",
+                        "task": "t1",
+                        "trial": 0,
+                        "ok": True,
+                        "seconds": 1.0,
+                        "dollars": 0.0,
+                        "killed": None,
+                    }
+                    for a in many
+                ],
+            }
+        )
+    )
+    assert len(long_page["title"]) <= 150 and long_page["title"].endswith("...")
+
+    empty_page = report_page(
+        summarize(
+            {
+                "k": 1,
+                "arms": {},
+                "tasks": ["t1"],
+                "spent_dollars": 0.0,
+                "elapsed_seconds": 0.0,
+                "stopped": None,
+                "trials": [],
+            }
+        )
+    )
+    assert empty_page["glance"]["tone"] == "warn"
+    assert len(empty_page["blocks"]) == 1 and empty_page["blocks"][0]["kind"] == "callout"
