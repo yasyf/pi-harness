@@ -8,7 +8,7 @@
     "git:github.com/yasyf/cc-context@772015ec067a",
     "git:github.com/yasyf/cc-unichat@e305411d435e",
     {
-      "source": "git:github.com/yasyf/cc-ui@b0cf807a1633",
+      "source": "git:github.com/yasyf/cc-ui@d8f906959259",
       "extensions": [],
       "skills": ["skills/cc-ui"]
     },
@@ -19,7 +19,7 @@
     "git:github.com/yasyf/pi-harness",
     "git:github.com/yasyf/cc-inbox@3df42ef080b3",
     {
-      "source": "git:github.com/yasyf/cc-present@6926fbc5f189",
+      "source": "git:github.com/yasyf/cc-present@dd9aa0bd5ac1",
       "extensions": []
     },
     {
