@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from eval.report import count_loc, flip_rate, format_report, pass_pow_k, report_page, summarize
+from eval.report import _usd, count_loc, flip_rate, format_report, pass_pow_k, report_page, summarize
 
 
 def test_pass_pow_k() -> None:
@@ -627,3 +627,40 @@ def test_report_page_decisions_and_failure_modes() -> None:
         )
     )
     assert len(long_page["title"]) <= 150 and long_page["title"].endswith("...")
+
+
+def test_report_page_honest_pass_k_glance_and_columns(tmp_path: Path) -> None:
+    pkg = tmp_path / "local-pkg"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("x = 1\ny = 2\n")
+    suite = {
+        "k": 2,
+        "arms": {"base": "cmd-a", "cand": "cmd-b"},
+        "tasks": ["t1", "t2"],
+        "spent_dollars": 0.3764,
+        "elapsed_seconds": 12.5,
+        "stopped": None,
+        "trials": [
+            {"arm": "base", "model": "m1", "task": "t1", "trial": 0, "ok": True, "seconds": 2.0, "dollars": 0.00042, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t1", "trial": 1, "ok": True, "seconds": 2.0, "dollars": 0.00042, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t2", "trial": 0, "ok": False, "seconds": 4.0, "dollars": 0.00042, "killed": None},
+            {"arm": "base", "model": "m1", "task": "t2", "trial": 1, "ok": True, "seconds": 4.0, "dollars": 0.00042, "killed": None},
+            {"arm": "cand", "model": "m2", "task": "t1", "trial": 0, "ok": True, "seconds": 1.0, "dollars": 0.08, "killed": None},
+            {"arm": "cand", "model": "m2", "task": "t1", "trial": 1, "ok": True, "seconds": 1.0, "dollars": 0.08, "killed": None},
+            {"arm": "cand", "model": "m2", "task": "t2", "trial": 0, "ok": False, "seconds": 3.0, "dollars": 0.10, "killed": "wall"},
+            {"arm": "cand", "model": "m2", "task": "t2", "trial": 1, "ok": True, "seconds": 3.0, "dollars": 0.10, "killed": None},
+        ],
+    }
+    page = report_page(summarize(suite, pkg))
+    status = page["glance"]["status"]
+    assert "$0.38" in status and "$0.3764" not in status
+    assert "2 LOC" in status and str(pkg) not in status
+    assert "not_run" not in status
+    tbl, models, incomplete = page["blocks"][:3]
+    assert tbl["columns"] == ["arm", "pass^2", "med_$", "total_$", "graded", "pass^1", "med_s"]
+    base_cells, cand_row = tbl["rows"]
+    assert base_cells == ["base", "50.0%", "$0.00042", "$0.0017", "2/2 tasks", "75.0%", "3.0s"]
+    assert cand_row["cells"] == ["cand", "100.0%", "$0.09", "$0.36", "1/2 tasks", "100.0%", "2.0s"]
+    assert models == {"kind": "text", "text": "base: m1\ncand: m2"}
+    assert incomplete["kind"] == "callout" and incomplete["title"] == "Incomplete tasks"
+    assert _usd(0.000995) == "$0.0010"
