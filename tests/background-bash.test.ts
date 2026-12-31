@@ -10,36 +10,30 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { createBackgroundBashExtension } from "../extensions/background-bash.ts";
 
-interface SentMessage {
+interface Sent {
   message: { customType: string; content: string; display: boolean; details?: unknown };
   options?: { deliverAs?: string; triggerTurn?: boolean };
 }
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 
-interface SessionOpts {
-  sessionId: string;
-  mode?: ExtensionContext["mode"];
-  env?: NodeJS.ProcessEnv;
-}
-
-const CLEAN_ENV: NodeJS.ProcessEnv = { PATH: process.env.PATH };
-
-function makeSession(cwd: string, tasksTempDir: string, opts: SessionOpts) {
+function makeSession(
+  cwd: string,
+  tasksTempDir: string,
+  opts: { sessionId: string; mode?: ExtensionContext["mode"]; env?: NodeJS.ProcessEnv },
+) {
   const tools = new Map<string, ToolDefinition<any, any>>();
   const handlers = new Map<string, Handler[]>();
-  const sent: SentMessage[] = [];
+  const sent: Sent[] = [];
   const pi = {
     on(event: string, fn: Handler) {
-      const list = handlers.get(event) ?? [];
-      list.push(fn);
-      handlers.set(event, list);
+      handlers.set(event, [...(handlers.get(event) ?? []), fn]);
       return () => {};
     },
     registerTool(tool: ToolDefinition<any, any>) {
       tools.set(tool.name, tool);
     },
-    sendMessage(message: SentMessage["message"], options?: SentMessage["options"]) {
+    sendMessage(message: Sent["message"], options?: Sent["options"]) {
       sent.push({ message, options });
     },
   };
@@ -53,15 +47,10 @@ function makeSession(cwd: string, tasksTempDir: string, opts: SessionOpts) {
     },
   } as unknown as ExtensionContext;
 
-  createBackgroundBashExtension({
-    tasksTempDir,
-    monitorBatchMs: 10,
-    env: opts.env ?? CLEAN_ENV,
-  })(pi as unknown as ExtensionAPI);
+  const ext = createBackgroundBashExtension({ tasksTempDir, env: opts.env ?? {} });
+  ext(pi as unknown as ExtensionAPI);
 
-  const emit = (event: string) => {
-    for (const fn of handlers.get(event) ?? []) fn({}, ctx);
-  };
+  const emit = (event: string) => handlers.get(event)?.forEach((fn) => fn({}, ctx));
   const call = (name: string, params: Record<string, unknown>) => {
     const tool = tools.get(name);
     assert.ok(tool, `tool ${name} not registered`);
@@ -70,7 +59,7 @@ function makeSession(cwd: string, tasksTempDir: string, opts: SessionOpts) {
   return { tools, sent, emit, call };
 }
 
-function isProcessAlive(pid: number): boolean {
+function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -92,97 +81,90 @@ test("completion wakes originating human TUI session and gates rpc or ccu sessio
   const dir = mkdtempSync(join(tmpdir(), "pi-bg-wake-"));
   const logs = join(dir, "logs");
   const rpc = makeSession(dir, logs, { sessionId: "s-rpc", mode: "rpc" });
-  const ccuTui = makeSession(dir, logs, {
-    sessionId: "s-ccu",
-    mode: "tui",
-    env: { ...CLEAN_ENV, CCU_RUN: "run-1" },
-  });
-  const human = makeSession(dir, logs, { sessionId: "s-human", mode: "tui" });
+  const ccu = makeSession(dir, logs, { sessionId: "s-ccu", env: { CCU_RUN: "run-1" } });
+  const human = makeSession(dir, logs, { sessionId: "s-human" });
 
   try {
     rpc.emit("session_start");
-    ccuTui.emit("session_start");
+    ccu.emit("session_start");
     human.emit("session_start");
 
     assert.equal(rpc.tools.size, 0);
-    assert.equal(ccuTui.tools.size, 0);
+    assert.equal(ccu.tools.size, 0);
     assert.equal(human.tools.has("bash"), false);
-    const names = [...human.tools.keys()].sort();
-    assert.deepEqual(names, ["BashBackground", "Monitor", "TaskOutput", "TaskStop"]);
+    assert.deepEqual([...human.tools.keys()].sort(), ["BashBackground", "Monitor", "TaskStop"]);
 
-    const launched = await human.call("BashBackground", {
+    const bg = await human.call("BashBackground", {
       command: `"${process.execPath}" -e "setTimeout(() => console.log('bg-wake-ok'), 60)"`,
       description: "short background job",
     });
-    const { taskId, outputFile, status } = launched.details as {
-      taskId: string;
-      outputFile: string;
-      status: string;
-    };
-    assert.equal(status, "running");
+    const { taskId, outputFile } = bg.details as { taskId: string; outputFile: string };
+    assert.equal(existsSync(outputFile), true);
     assert.equal(human.sent.length, 0);
 
-    const out = await human.call("TaskOutput", { task_id: taskId, block: true, timeout: 5000 });
-    assert.equal((out.details as { status: string }).status, "completed");
-    assert.equal((out.details as { exitCode: number }).exitCode, 0);
-    assert.match((out.content[0] as { text: string }).text, /bg-wake-ok/);
+    await waitFor(() => human.sent.length === 1);
+    assert.deepEqual(human.sent[0].options, { deliverAs: "followUp", triggerTurn: true });
+    assert.match(human.sent[0].message.content, new RegExp(taskId));
+    assert.match(human.sent[0].message.content, /completed \(exit 0\)/);
+    assert.match(human.sent[0].message.content, /bg-wake-ok/);
+    assert.equal(readFileSync(outputFile, "utf8").includes("bg-wake-ok"), true);
 
-    await waitFor(() => human.sent.some((m) => m.message.customType === "task-notification"));
-    const wake = human.sent.find((m) => m.message.customType === "task-notification")!;
-    assert.deepEqual(wake.options, { deliverAs: "followUp", triggerTurn: true });
-    assert.match(wake.message.content, new RegExp(`<task-id>${taskId}</task-id>`));
-    assert.match(wake.message.content, /<status>completed<\/status>/);
-    assert.match(wake.message.content, /bg-wake-ok/);
-    await waitFor(() => {
-      return existsSync(outputFile) && readFileSync(outputFile, "utf8").includes("bg-wake-ok");
+    const mon = await human.call("Monitor", {
+      command: `"${process.execPath}" -e "console.log('mon-ok')"`,
+      description: "short monitor",
     });
+    const monDetails = mon.details as { taskId: string; outputFile: string };
+    await waitFor(() => human.sent.length === 2);
+    assert.match(human.sent[1].message.content, new RegExp(monDetails.taskId));
+    assert.match(human.sent[1].message.content, /mon-ok/);
+    assert.equal(readFileSync(monDetails.outputFile, "utf8").includes("mon-ok"), true);
   } finally {
     human.emit("session_shutdown");
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("TaskStop stops only owned process and leaves other sessions running", async () => {
+test("TaskStop stops only owned process and session_shutdown cleans up", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pi-bg-stop-"));
   const logs = join(dir, "logs");
   const sessionA = makeSession(dir, logs, { sessionId: "sess-a" });
   const sessionB = makeSession(dir, logs, { sessionId: "sess-b" });
-  let pidB: number | undefined;
 
   try {
     sessionA.emit("session_start");
     sessionB.emit("session_start");
 
-    const cmd = `"${process.execPath}" -e "setTimeout(() => {}, 30000)"`;
+    const cmd = `"${process.execPath}" -e "console.log(process.pid); setTimeout(() => {}, 30000)"`;
     const runA = await sessionA.call("BashBackground", { command: cmd, description: "job A" });
     const runB = await sessionB.call("BashBackground", { command: cmd, description: "job B" });
-    const { taskId: taskIdA, pid: pidA } = runA.details as { taskId: string; pid: number };
-    const { taskId: taskIdB, pid: spawnedPidB } = runB.details as { taskId: string; pid: number };
-    pidB = spawnedPidB;
+    const a = runA.details as { taskId: string; outputFile: string };
+    const b = runB.details as { taskId: string; outputFile: string };
 
-    assert.equal(isProcessAlive(pidA), true);
-    assert.equal(isProcessAlive(pidB), true);
+    await waitFor(() => /^\d+\s*$/.test(readFileSync(a.outputFile, "utf8")));
+    await waitFor(() => /^\d+\s*$/.test(readFileSync(b.outputFile, "utf8")));
+    const pidA = Number(readFileSync(a.outputFile, "utf8").trim());
+    const pidB = Number(readFileSync(b.outputFile, "utf8").trim());
+    assert.equal(isAlive(pidA), true);
+    assert.equal(isAlive(pidB), true);
 
-    const stopForeignId = await sessionA.call("TaskStop", { task_id: taskIdB });
-    assert.equal(stopForeignId.isError, true);
-    assert.equal(isProcessAlive(pidB), true);
+    assert.equal((await sessionA.call("TaskStop", { task_id: b.taskId })).isError, true);
+    assert.equal((await sessionA.call("TaskStop", { task_id: String(pidB) })).isError, true);
+    assert.equal(isAlive(pidB), true);
 
-    const stopForeignPid = await sessionA.call("TaskStop", { task_id: String(pidB) });
-    assert.equal(stopForeignPid.isError, true);
-    assert.equal(isProcessAlive(pidB), true);
-
-    const stopOwn = await sessionA.call("TaskStop", { task_id: taskIdA });
+    const stopOwn = await sessionA.call("TaskStop", { task_id: a.taskId });
     assert.equal(stopOwn.isError, undefined);
-    assert.equal((stopOwn.details as { status: string }).status, "stopped");
+    assert.equal((stopOwn.details as { stopped: boolean }).stopped, true);
 
-    await waitFor(() => !isProcessAlive(pidA));
-    assert.equal(isProcessAlive(pidB), true);
+    await waitFor(() => !isAlive(pidA));
+    assert.equal(isAlive(pidB), true);
     assert.equal(sessionA.sent.length, 0);
+
+    sessionB.emit("session_shutdown");
+    await waitFor(() => !isAlive(pidB));
+    assert.equal(sessionB.sent.length, 0);
   } finally {
     sessionA.emit("session_shutdown");
     sessionB.emit("session_shutdown");
-    const b = pidB;
-    if (b !== undefined) await waitFor(() => !isProcessAlive(b));
     rmSync(dir, { recursive: true, force: true });
   }
 });
