@@ -37,7 +37,9 @@ export const COMPACTION_CHECKLIST = `Be complete on these, stated exactly:
 1. What the user asked for and every constraint, preference, boundary or decision they gave.
 2. Where the work stands: done, decided or ruled out and why, and the step in progress.
 3. What failed or surprised you and what you tried, so it is not tried again.
-4. What is still open, promised or expected next, and the very next action.
+4. What is still open, promised or expected next, and the very next action. Say the user was told
+   something only when an earlier message or tool call in the conversation actually told them, and
+   list anything they asked to hear that has not been said yet as part of the next action.
 5. Exact handles: paths, symbols, commands, ids, numbers, URLs, and context_read(id) ids.
 6. Anything offered to the user they may refer back to (options, plans, numbered lists).
 Keep everything else short: reduce reasoning to conclusions and cite outputs by id.`;
