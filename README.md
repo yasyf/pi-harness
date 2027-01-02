@@ -12,6 +12,8 @@ pi install git:github.com/yasyf/pi-harness
 
 This registers the `ask` extension from `extensions/ask.ts`.
 
+It also registers `extensions/compaction`, which compacts the context the way Iris does. The model decides when: it gets a `<context_window_reminder>` at 25, 50, 75 and 90% of the maximum, and it can call `new_context_window` at a natural break. At the maximum, the same agentic fork runs whether or not the model asked for it. The maximum is the lower of 85% of the model's usable window (`contextWindow - compaction.reserveTokens`) and `PI_COMPACTION_MAX_TOKENS` when that is set.
+
 ## Profiles
 
 Profiles are plain pi `settings.json` files with no loader code:

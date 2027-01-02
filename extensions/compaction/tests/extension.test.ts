@@ -194,6 +194,9 @@ function createHarness(
   };
 }
 
+const reminderOnly = async (res: Promise<TurnEndEventResult | undefined>) =>
+  (await res)?.entries?.map((e) => e.type).join() === "custom_message";
+
 describe("compactionExtension turn_end decisions", () => {
   it("checks threshold, enabled, modelOverrides, null usage, and outcome", async () => {
     const h = createHarness();
@@ -202,7 +205,7 @@ describe("compactionExtension turn_end decisions", () => {
     const threshold = Math.floor(floor * FORK_START_SHARE);
 
     h.setUsage(threshold - 1);
-    expect(await h.runTurnEnd()).toBeUndefined();
+    expect(await reminderOnly(h.runTurnEnd())).toBe(true);
     expect(h.getStreamCalls()).toBe(0);
 
     h.setUsage(undefined);
@@ -299,7 +302,7 @@ describe("compactionExtension turn_end decisions", () => {
     expect(h.getStreamCalls()).toBe(1);
 
     h.setUsage(threshold - 1);
-    expect(await h.runTurnEnd()).toBeUndefined();
+    expect(await reminderOnly(h.runTurnEnd())).toBe(true);
     expect(h.getStreamCalls()).toBe(1);
 
     h.setUsage(threshold);
@@ -350,6 +353,70 @@ describe("compactionExtension turn_end decisions", () => {
     const res = await h.runTurnEnd();
     expect(h.getStreamCalls()).toBe(2);
     expect(res?.entries?.some((e) => e.type === "compaction")).toBe(true);
+  });
+});
+
+describe("compactionExtension context window reminders and maximum", () => {
+  it("tells the model at each checkpoint once per window and never forks below the max", async () => {
+    const h = createHarness();
+    await h.captureSystem();
+    const threshold = Math.floor((200_000 - DEFAULT_COMPACTION_SETTINGS.reserveTokens) * 0.85);
+    const texts: string[] = [];
+    for (const share of [0.1, 0.25, 0.3, 0.5, 0.95, 0.99]) {
+      h.setUsage(Math.ceil(threshold * share));
+      for (const e of (await h.runTurnEnd())?.entries ?? []) {
+        if (e.type === "custom_message") texts.push(String(e.content));
+      }
+    }
+    expect(h.getStreamCalls()).toBe(0);
+    expect(texts.map((t) => t.match(/is (\d+)% used/)?.[1])).toEqual(["25", "50", "95"]);
+    expect(texts[0]).toContain("calling new_context_window");
+
+    await h.emit("session_compact", { type: "session_compact" });
+    h.setUsage(Math.ceil(threshold * 0.25));
+    expect(await reminderOnly(h.runTurnEnd())).toBe(true);
+  });
+
+  it("forks once at PI_COMPACTION_MAX_TOKENS, capped by a smaller model's limit", async () => {
+    process.env.PI_COMPACTION_MAX_TOKENS = "350000";
+    try {
+      const h = createHarness({ model: makeModel({ contextWindow: 1_000_000 }) });
+      await h.captureSystem();
+      h.setUsage(349_999);
+      expect(await reminderOnly(h.runTurnEnd())).toBe(true);
+      expect(h.getStreamCalls()).toBe(0);
+
+      h.setUsage(350_000);
+      await h.callTool("new_context_window");
+      const res = await h.runTurnEnd({ toolResults: [makeToolResult("tc1", "ok")] });
+      expect(h.getStreamCalls()).toBe(1);
+      const comps = res?.entries?.filter((e) => e.type === "compaction") ?? [];
+      expect(comps).toHaveLength(1);
+      expect((comps[0].details as { target: number }).target).toBeLessThan(350_000 / 4);
+      expect(res?.continue).toBe(true);
+
+      const small = createHarness({ model: makeModel({ contextWindow: 200_000 }) });
+      await small.captureSystem();
+      const threshold = Math.floor((200_000 - DEFAULT_COMPACTION_SETTINGS.reserveTokens) * 0.85);
+      small.setUsage(threshold);
+      expect((await small.runTurnEnd())?.entries?.some((e) => e.type === "compaction")).toBe(true);
+    } finally {
+      delete process.env.PI_COMPACTION_MAX_TOKENS;
+    }
+  });
+
+  it("retries a failed fork past the max once the window grows a tenth of it", async () => {
+    const h = createHarness({ replies: [errForkReply(), okForkReply()] });
+    await h.captureSystem();
+    const threshold = Math.floor((200_000 - DEFAULT_COMPACTION_SETTINGS.reserveTokens) * 0.85);
+    h.setUsage(threshold);
+    expect(await h.runTurnEnd()).toBeUndefined();
+    h.setUsage(threshold + Math.ceil(threshold / 10) - 1);
+    expect(await h.runTurnEnd()).toBeUndefined();
+    expect(h.getStreamCalls()).toBe(1);
+    h.setUsage(threshold + Math.ceil(threshold / 10));
+    expect((await h.runTurnEnd())?.entries?.some((e) => e.type === "compaction")).toBe(true);
+    expect(h.getStreamCalls()).toBe(2);
   });
 });
 
