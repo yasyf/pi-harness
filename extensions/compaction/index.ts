@@ -195,7 +195,8 @@ export function createDraft(
   const add = (kind: DraftItem["kind"], pe: ProjectedSessionEntry, locked = false) => {
     const id = `i${items.length + 1}`;
     const item: DraftItem = { id, kind, entries: [pe], tokens: raw(pe), locked, removed: false };
-    return (items.push(item), item);
+    items.push(item);
+    return item;
   };
   for (const pe of projection.entries) {
     const m = pe.messages.find((msg) => msg.role !== "system");
@@ -321,15 +322,13 @@ export function orderCompactedContext(
   branch: readonly SessionEntry[],
 ): AgentMessage[] {
   const comp = projection.entries[0]?.sourceEntry;
-  if (comp?.type !== "compaction" || (comp.details as { mode?: string })?.mode !== "fork") {
+  if (comp?.type !== "compaction" || (comp.details as { mode?: string })?.mode !== "fork")
     return messages;
-  }
   const compIdx = branch.findIndex((e) => e.id === comp.id);
   const pre = new Set(branch.slice(0, Math.max(0, compIdx)).map((e) => e.id));
   let kept = 0;
-  for (const pe of projection.entries.slice(1)) {
+  for (const pe of projection.entries.slice(1))
     if (pre.has(pe.sourceEntry.id)) kept += pe.messages.filter((m) => m.role !== "system").length;
-  }
   const s = messages.findIndex((m) => m.role === "compactionSummary");
   if (kept === 0 || s < 0 || s + kept >= messages.length) return messages;
   const out = [...messages];
@@ -381,9 +380,8 @@ export function buildBoundaryDrafts(
       for (const pe of item.entries) {
         const m = pe.messages[0];
         if (m && draft.clearedIds.has(pe.sourceEntry.id)) edit(pe, clearedMarker(pe.sourceEntry));
-        else if (m?.role === "toolResult" && m.toolName === "new_context_window" && !m.isError) {
+        else if (m?.role === "toolResult" && m.toolName === "new_context_window" && !m.isError)
           edit(pe, "Context compacted.");
-        }
       }
     }
   }
@@ -436,13 +434,11 @@ export function parseForkCommands(text: string): ForkCommand[] | string {
 }
 
 function addUsage(sum: Usage, u: Usage): void {
-  (["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const).forEach(
-    (k) => (sum[k] += u[k]),
-  );
+  for (const k of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const)
+    sum[k] += u[k];
   if (u.cacheWrite1h) sum.cacheWrite1h = (sum.cacheWrite1h ?? 0) + u.cacheWrite1h;
-  (["input", "output", "cacheRead", "cacheWrite", "total"] as const).forEach(
-    (k) => (sum.cost[k] += u.cost[k]),
-  );
+  for (const k of ["input", "output", "cacheRead", "cacheWrite", "total"] as const)
+    sum.cost[k] += u.cost[k];
 }
 
 export async function runCompactionFork(
@@ -564,7 +560,10 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     reminded = 0;
     lastTokens = tokens;
   };
-  const reset = () => ((captured = undefined), clearWindow());
+  const reset = () => {
+    captured = undefined;
+    clearWindow();
+  };
   pi.on("session_start", reset);
   pi.on("session_tree", reset);
   pi.on("session_compact", (_e, ctx) => clearWindow(ctx.getContextUsage()?.tokens ?? 0));
@@ -577,9 +576,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     async execute(_id, _params, _signal, _onUpdate, ctx) {
       if (sealAsked) return reply("Compaction is already scheduled for this turn.", true);
       const tok = ctx.getContextUsage()?.tokens;
-      if (lastTokens !== undefined && (tok == null || tok - lastTokens < 5_000)) {
+      if (lastTokens !== undefined && (tok == null || tok - lastTokens < 5_000))
         return reply("Context grew too little since the last compaction to seal again.", true);
-      }
       sealAsked = true;
       return reply("Context compaction scheduled at the end of this turn.");
     },
@@ -599,14 +597,12 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       const entry = ctx.sessionManager.getEntry(params.id);
       if (!entry) return reply(`No session entry with id "${params.id}".`, true);
       const full = formatEntryForRead(entry);
-      const offset = params.offset ?? 0;
-      const slice = full.slice(offset, offset + (params.limit ?? 32_000));
-      const end = offset + slice.length;
+      const off = params.offset ?? 0;
+      const slice = full.slice(off, off + (params.limit ?? 32_000));
+      const end = off + slice.length;
       const note = `\n[truncated at ${end}/${full.length} chars; pass offset=${end}]`;
-      return reply(end < full.length ? slice + note : slice, false, {
-        id: params.id,
-        length: full.length,
-      });
+      const details = { id: params.id, length: full.length };
+      return reply(end < full.length ? slice + note : slice, false, details);
     },
   });
   pi.on("context", (ev, ctx) => {
@@ -617,7 +613,9 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const messages = orderCompactedContext(soft ?? ev.messages, proj, branch);
     if (messages !== ev.messages) return { messages };
   });
-  pi.on("context_with_system", (ev) => ((captured = [...ev.messages]), undefined));
+  pi.on("context_with_system", (ev) => {
+    captured = [...ev.messages];
+  });
   pi.on("turn_end", async (ev, ctx) => {
     const asked = sealAsked;
     sealAsked = false;

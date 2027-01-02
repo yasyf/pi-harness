@@ -534,9 +534,7 @@ describe("compactionExtension tools", () => {
       projected(cont, [contMsg]),
     ]);
     const h = createHarness({ branch: [u1, a1, tr1, comp, cont], projection });
-    const out = (await h.emit("context", { type: "context", messages: projection.messages })) as
-      | { messages: AgentMessage[] }
-      | undefined;
-    expect(out?.messages).toEqual([u1.message, a1.message, tr1.message, sumMsg, contMsg]);
+    const out = await h.emit("context", { type: "context", messages: projection.messages });
+    expect(out).toEqual({ messages: [u1.message, a1.message, tr1.message, sumMsg, contMsg] });
   });
 });
