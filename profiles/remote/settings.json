@@ -16,9 +16,6 @@
       "source": "git:github.com/yasyf/captain-hook@2d8fd866f1b0",
       "skills": []
     },
-    {
-      "source": "git:github.com/yasyf/pi-harness",
-      "extensions": ["-extensions/background-bash.ts"]
-    }
+    "git:github.com/yasyf/pi-harness"
   ]
 }
