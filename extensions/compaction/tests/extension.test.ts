@@ -8,6 +8,7 @@ import {
   type ExtensionToolContext,
   type SessionBoundaryDraft,
   type SessionEntry,
+  type SessionProjection,
   type ToolDefinition,
   type TurnEndEvent,
   type TurnEndEventResult,
@@ -48,6 +49,8 @@ function createHarness(
     model?: Model<Api>;
     compaction?: Partial<CompactionSettings>;
     replies?: Array<AssistantMessage | Error>;
+    branch?: SessionEntry[];
+    projection?: SessionProjection;
   } = {},
 ) {
   const handlers = new Map<string, Handler[]>();
@@ -68,13 +71,15 @@ function createHarness(
     ]),
   );
   const tr1 = msgEntry("tr1", makeToolResult("tc1", "d".repeat(60_000)));
-  const branch: SessionEntry[] = [u1, a1, tr1];
+  const branch: SessionEntry[] = options.branch ?? [u1, a1, tr1];
   const entriesById = new Map<string, SessionEntry>(branch.map((e) => [e.id, e]));
-  const projection = makeProjection([
-    projected(u1, [u1.message]),
-    projected(a1, [a1.message]),
-    projected(tr1, [tr1.message]),
-  ]);
+  const projection =
+    options.projection ??
+    makeProjection([
+      projected(u1, [u1.message]),
+      projected(a1, [a1.message]),
+      projected(tr1, [tr1.message]),
+    ]);
 
   const pi = {
     on(event: string, handler: Handler) {
@@ -242,6 +247,7 @@ describe("compactionExtension turn_end decisions", () => {
 
     const noCont = await h.runTurnEnd();
     expect(noCont?.continue).toBe(false);
+    expect(noCont?.entries?.some((e) => e.type === "custom_message")).toBe(false);
   });
 
   it("runs on new_context_window below threshold and when auto is off", async () => {
@@ -258,6 +264,12 @@ describe("compactionExtension turn_end decisions", () => {
     expect(h.getStreamCalls()).toBe(1);
     expect(res?.continue).toBe(true);
     expect(res?.entries?.some((e) => e.type === "compaction")).toBe(true);
+    expect(res?.entries?.at(-1)).toEqual({
+      type: "custom_message",
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+    });
 
     expect(await h.runTurnEnd()).toBeUndefined();
     expect(h.getStreamCalls()).toBe(1);
@@ -473,5 +485,58 @@ describe("compactionExtension tools", () => {
     if (slice.type === "text") {
       expect(slice.text).toContain("[truncated at 35/60000 chars; pass offset=35]");
     }
+  });
+
+  it("reorders fork compactionSummary after kept pre-compaction turns on context", async () => {
+    const u1 = msgEntry("u1", makeUser("do 18 items"));
+    const a1 = msgEntry(
+      "a1",
+      makeAssistant([{ type: "toolCall", id: "tc1", name: "read", arguments: {} }]),
+    );
+    const tr1 = msgEntry("tr1", makeToolResult("tc1", "fact=1"));
+    const comp: SessionEntry = {
+      type: "compaction",
+      id: "c1",
+      parentId: "tr1",
+      timestamp: new Date(4_000).toISOString(),
+      summary: "Done 1/18",
+      firstKeptEntryId: "u1",
+      tokensBefore: 40_000,
+      details: { mode: "fork" },
+    };
+    const cont: SessionEntry = {
+      type: "custom_message",
+      id: "m1",
+      parentId: "c1",
+      timestamp: new Date(4_001).toISOString(),
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+    };
+    const sumMsg = {
+      role: "compactionSummary" as const,
+      summary: "Done 1/18",
+      tokensBefore: 40_000,
+      timestamp: 4_000,
+    };
+    const contMsg = {
+      role: "custom" as const,
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+      timestamp: 4_001,
+    };
+    const projection = makeProjection([
+      projected(comp, [sumMsg]),
+      projected(u1, [u1.message]),
+      projected(a1, [a1.message]),
+      projected(tr1, [tr1.message]),
+      projected(cont, [contMsg]),
+    ]);
+    const h = createHarness({ branch: [u1, a1, tr1, comp, cont], projection });
+    const out = (await h.emit("context", { type: "context", messages: projection.messages })) as
+      | { messages: AgentMessage[] }
+      | undefined;
+    expect(out?.messages).toEqual([u1.message, a1.message, tr1.message, sumMsg, contMsg]);
   });
 });

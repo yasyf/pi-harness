@@ -1,6 +1,11 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { buildBoundaryDrafts, createDraft, formatEntryForRead } from "../index.ts";
+import {
+  buildBoundaryDrafts,
+  createDraft,
+  formatEntryForRead,
+  orderCompactedContext,
+} from "../index.ts";
 import {
   makeAssistant,
   makeProjection,
@@ -110,12 +115,12 @@ describe("createDraft and buildBoundaryDrafts", () => {
     expect(tail).toEqual({
       type: "custom_message",
       customType: "compaction-continue",
-      content: "Context compacted. Continue from here.",
+      content: "Continue the turn from here.",
       display: false,
     });
   });
 
-  it("omits compaction-continue when tail is a toolResult or shouldContinue is false", () => {
+  it("emits Continue the turn from here after toolResult only when shouldContinue is true", () => {
     const u1 = msgEntry("u1", makeUser("req"));
     const a1 = msgEntry(
       "a1",
@@ -132,7 +137,81 @@ describe("createDraft and buildBoundaryDrafts", () => {
     draft.exec({ op: "commit", summary: "ok" });
 
     const withContinue = buildBoundaryDrafts(draft, makeUsage(), {}, true);
-    expect(withContinue.some((b) => b.type === "custom_message")).toBe(false);
+    expect(withContinue.at(-1)).toEqual({
+      type: "custom_message",
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+    });
+
+    const withoutContinue = buildBoundaryDrafts(draft, makeUsage(), {}, false);
+    expect(withoutContinue.some((b) => b.type === "custom_message")).toBe(false);
+  });
+
+  it("drops retained pure new_context_window pairs and keeps mixed tool pairs verbatim", () => {
+    const u1 = msgEntry("u1", makeUser("do 18 items"));
+    const aMix = msgEntry(
+      "a_mix",
+      makeAssistant([
+        { type: "toolCall", id: "tc_r", name: "read", arguments: { path: "f3" } },
+        { type: "toolCall", id: "tc_s1", name: "new_context_window", arguments: {} },
+      ]),
+    );
+    const trRead = msgEntry("tr_r", makeToolResult("tc_r", "fact=VERBATIM_3"));
+    const trSeal1 = msgEntry(
+      "tr_s1",
+      makeToolResult("tc_s1", "Context compaction scheduled at the end of this turn.", {
+        toolName: "new_context_window",
+      }),
+    );
+    const aPure = msgEntry(
+      "a_pure",
+      makeAssistant([
+        { type: "thinking", thinking: "seal", thinkingSignature: "sig" },
+        { type: "toolCall", id: "tc_s2", name: "new_context_window", arguments: {} },
+      ]),
+    );
+    const trSeal2 = msgEntry(
+      "tr_s2",
+      makeToolResult("tc_s2", "Context compaction scheduled at the end of this turn.", {
+        toolName: "new_context_window",
+      }),
+    );
+    const proj = makeProjection([
+      projected(u1, [u1.message]),
+      projected(aMix, [aMix.message]),
+      projected(trRead, [trRead.message]),
+      projected(trSeal1, [trSeal1.message]),
+      projected(aPure, [aPure.message]),
+      projected(trSeal2, [trSeal2.message]),
+    ]);
+    const draft = createDraft(proj, 5_000, 500, 50_000, 5_000, new Set());
+    draft.exec({ op: "commit", summary: "3/18 done" });
+
+    const drafts = buildBoundaryDrafts(draft, makeUsage(), { mode: "fork" }, true);
+    expect(drafts.find((b) => b.type === "context_edit" && b.targetId === "a_pure")).toEqual({
+      type: "context_edit",
+      targetId: "a_pure",
+      replacement: null,
+    });
+    expect(drafts.find((b) => b.type === "context_edit" && b.targetId === "tr_s2")).toEqual({
+      type: "context_edit",
+      targetId: "tr_s2",
+      replacement: null,
+    });
+    expect(drafts.find((b) => b.type === "context_edit" && b.targetId === "a_mix")).toBeUndefined();
+    expect(drafts.find((b) => b.type === "context_edit" && b.targetId === "tr_r")).toBeUndefined();
+    expect(drafts.find((b) => b.type === "context_edit" && b.targetId === "tr_s1")).toEqual({
+      type: "context_edit",
+      targetId: "tr_s1",
+      replacement: { content: "Context compacted." },
+    });
+    expect(drafts.at(-1)).toEqual({
+      type: "custom_message",
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+    });
   });
 
   it("drops trailing removed items and advances firstKeptEntryId past leading ones", () => {
@@ -165,6 +244,73 @@ describe("createDraft and buildBoundaryDrafts", () => {
       targetId: "a1",
       replacement: null,
     });
+  });
+});
+
+describe("orderCompactedContext", () => {
+  it("seals kept pre-compaction turns before fork summary and before resume/new turns", () => {
+    const u1 = msgEntry("u1", makeUser("do 18 items"));
+    const a1 = msgEntry(
+      "a1",
+      makeAssistant([{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "f1" } }]),
+    );
+    const tr1 = msgEntry("tr1", makeToolResult("tc1", "VERBATIM_1"));
+    const comp: SessionEntry = {
+      type: "compaction",
+      id: "c1",
+      parentId: "tr1",
+      timestamp: new Date(4_000).toISOString(),
+      summary: "Done 1/18",
+      firstKeptEntryId: "u1",
+      tokensBefore: 40_000,
+      details: { mode: "fork" },
+    };
+    const cont: SessionEntry = {
+      type: "custom_message",
+      id: "m1",
+      parentId: "c1",
+      timestamp: new Date(4_001).toISOString(),
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+    };
+    const a2 = msgEntry(
+      "a2",
+      makeAssistant([{ type: "toolCall", id: "tc2", name: "read", arguments: { path: "f2" } }]),
+    );
+    const sumMsg = {
+      role: "compactionSummary" as const,
+      summary: "Done 1/18",
+      tokensBefore: 40_000,
+      timestamp: 4_000,
+    };
+    const contMsg = {
+      role: "custom" as const,
+      customType: "compaction-continue",
+      content: "Continue the turn from here.",
+      display: false,
+      timestamp: 4_001,
+    };
+    const branch: SessionEntry[] = [u1, a1, tr1, comp, cont, a2];
+    const proj = makeProjection([
+      projected(comp, [sumMsg]),
+      projected(u1, [u1.message]),
+      projected(a1, [a1.message]),
+      projected(tr1, [tr1.message]),
+      projected(cont, [contMsg]),
+      projected(a2, [a2.message]),
+    ]);
+
+    const ordered = orderCompactedContext(proj.messages, proj, branch);
+    expect(ordered).toEqual([u1.message, a1.message, tr1.message, sumMsg, contMsg, a2.message]);
+
+    const nonFork: SessionEntry = { ...comp, details: undefined };
+    const nfProj = makeProjection([
+      projected(nonFork, [sumMsg]),
+      projected(u1, [u1.message]),
+      projected(a1, [a1.message]),
+    ]);
+    expect(orderCompactedContext(nfProj.messages, nfProj, [u1, a1, nonFork])).toBe(nfProj.messages);
   });
 });
 

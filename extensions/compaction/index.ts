@@ -193,25 +193,18 @@ export function createDraft(
       ? clearedTokens(pe)
       : pe.messages.filter((m) => m.role !== "system").reduce((n, m) => n + estimateTokens(m), 0);
   const add = (kind: DraftItem["kind"], pe: ProjectedSessionEntry, locked = false) => {
-    const item: DraftItem = {
-      id: `i${items.length + 1}`,
-      kind,
-      entries: [pe],
-      tokens: raw(pe),
-      locked,
-      removed: false,
-    };
-    items.push(item);
-    return item;
+    const id = `i${items.length + 1}`;
+    const item: DraftItem = { id, kind, entries: [pe], tokens: raw(pe), locked, removed: false };
+    return (items.push(item), item);
   };
   for (const pe of projection.entries) {
     const m = pe.messages.find((msg) => msg.role !== "system");
     if (!m) continue;
     const t = pe.sourceEntry.type;
     if (t === "compaction" || t === "branch_summary") add("summary", pe, t === "branch_summary");
-    else if (t === "custom_message" || m.role === "bashExecution") {
+    else if (t === "custom_message" || m.role === "bashExecution")
       add("message", pe, m.role === "bashExecution");
-    } else if (m.role === "user") add("user", pe);
+    else if (m.role === "user") add("user", pe);
     else if (m.role === "assistant") {
       const calls = m.content.filter((b) => b.type === "toolCall");
       const item = add(calls.length > 0 ? "tool" : "assistant", pe);
@@ -322,6 +315,37 @@ export function createDraft(
 
 export type Draft = ReturnType<typeof createDraft>;
 
+export function orderCompactedContext(
+  messages: AgentMessage[],
+  projection: SessionProjection,
+  branch: readonly SessionEntry[],
+): AgentMessage[] {
+  const comp = projection.entries[0]?.sourceEntry;
+  if (comp?.type !== "compaction" || (comp.details as { mode?: string })?.mode !== "fork") {
+    return messages;
+  }
+  const compIdx = branch.findIndex((e) => e.id === comp.id);
+  const pre = new Set(branch.slice(0, Math.max(0, compIdx)).map((e) => e.id));
+  let kept = 0;
+  for (const pe of projection.entries.slice(1)) {
+    if (pre.has(pe.sourceEntry.id)) kept += pe.messages.filter((m) => m.role !== "system").length;
+  }
+  const s = messages.findIndex((m) => m.role === "compactionSummary");
+  if (kept === 0 || s < 0 || s + kept >= messages.length) return messages;
+  const out = [...messages];
+  out.splice(s + kept, 0, out.splice(s, 1)[0]);
+  return out;
+}
+
+const isPureSeal = ({ summary, kind, entries }: DraftItem) => {
+  const m = summary === undefined && kind === "tool" ? entries[0]?.messages[0] : undefined;
+  if (m?.role !== "assistant") return false;
+  const calls = m.content.filter((b) => b.type === "toolCall");
+  const err = entries.some((p) => p.messages[0]?.role === "toolResult" && p.messages[0].isError);
+  const ok = !err && !m.content.some((b) => b.type === "text" && b.text.trim());
+  return ok && calls.length > 0 && calls.every((b) => b.name === "new_context_window");
+};
+
 export function buildBoundaryDrafts(
   draft: Draft,
   usage: Usage,
@@ -334,41 +358,40 @@ export function buildBoundaryDrafts(
   });
   const summary = [...carried, draft.committed ?? ""].join("\n\n---\n\n");
   const regular = draft.items.filter((i) => i.entries[0]?.sourceEntry.type !== "compaction");
-  const firstIdx = regular.findIndex((i) => !i.removed);
+  const drop = (i: DraftItem) => i.removed || isPureSeal(i);
+  const firstIdx = regular.findIndex((i) => !drop(i));
   const firstKeptEntryId = firstIdx >= 0 ? regular[firstIdx].entries[0].sourceEntry.id : null;
   const drafts: SessionBoundaryDraft[] = [
     { type: "compaction", summary, firstKeptEntryId, details, usage },
   ];
   const edit = (pe: ProjectedSessionEntry, text: string | null) => {
     const m = pe.messages[0];
-    const replacement =
-      text === null
-        ? null
-        : {
-            content:
-              m?.role === "assistant" ? [...thinkingOf(m), { type: "text" as const, text }] : text,
-          };
+    const blk = text === null ? null : [{ type: "text" as const, text }];
+    const content = blk && m?.role === "assistant" ? [...thinkingOf(m), ...blk] : text;
+    const replacement = content === null ? null : { content };
     drafts.push({ type: "context_edit", targetId: pe.sourceEntry.id, replacement });
   };
   for (const item of firstIdx >= 0 ? regular.slice(firstIdx) : []) {
-    if (item.removed) item.entries.forEach((pe) => edit(pe, null));
+    if (drop(item)) item.entries.forEach((pe) => edit(pe, null));
     else if (item.summary !== undefined) {
       const id = item.entries[0].sourceEntry.id;
       edit(item.entries[0], `[summary; context_read("${id}") returns raw]\n${item.summary}`);
       item.entries.slice(1).forEach((pe) => edit(pe, null));
     } else {
-      item.entries
-        .filter((pe) => draft.clearedIds.has(pe.sourceEntry.id) && pe.messages[0])
-        .forEach((pe) => edit(pe, clearedMarker(pe.sourceEntry)));
+      for (const pe of item.entries) {
+        const m = pe.messages[0];
+        if (m && draft.clearedIds.has(pe.sourceEntry.id)) edit(pe, clearedMarker(pe.sourceEntry));
+        else if (m?.role === "toolResult" && m.toolName === "new_context_window" && !m.isError) {
+          edit(pe, "Context compacted.");
+        }
+      }
     }
   }
-  const last = regular.filter((i) => !i.removed).at(-1);
-  const tail = last && (last.summary !== undefined ? last.entries[0] : last.entries.at(-1));
-  if (shouldContinue && tail?.messages[0]?.role === "assistant") {
+  if (shouldContinue) {
     drafts.push({
       type: "custom_message",
       customType: "compaction-continue",
-      content: "Context compacted. Continue from here.",
+      content: "Continue the turn from here.",
       display: false,
     });
   }
@@ -403,14 +426,13 @@ export function parseForkCommands(text: string): ForkCommand[] | string {
   const src = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim() ?? trimmed;
   const raw = src.match(/[\[{][\s\S]*[\]}]/)?.[0];
   if (!raw) return "reply with JSON only: one command object or an array of command objects";
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    return Value.Check(ForkCommandsSchema, list) ? list : "invalid compaction commands";
   } catch (err) {
     return `invalid JSON: ${err instanceof Error ? err.message : String(err)}`;
   }
-  const list = Array.isArray(parsed) ? parsed : [parsed];
-  return Value.Check(ForkCommandsSchema, list) ? list : "invalid compaction commands";
 }
 
 function addUsage(sum: Usage, u: Usage): void {
@@ -530,28 +552,22 @@ const reply = (text: string, isError = false, details: Record<string, unknown> =
 
 export default function compactionExtension(pi: ExtensionAPI): void {
   let captured: AgentMessage[] | undefined;
-  const softClearedIds = new Set<string>();
+  const softCleared = new Set<string>();
   let sealAsked = false;
-  let failedAt: number | undefined;
   let reminded = 0;
-  let lastCompactionTokens: number | undefined;
-  const reset = () => {
-    captured = undefined;
-    softClearedIds.clear();
+  let failedAt: number | undefined;
+  let lastTokens: number | undefined;
+  const clearWindow = (tokens?: number) => {
+    softCleared.clear();
     sealAsked = false;
     failedAt = undefined;
     reminded = 0;
-    lastCompactionTokens = undefined;
+    lastTokens = tokens;
   };
+  const reset = () => ((captured = undefined), clearWindow());
   pi.on("session_start", reset);
   pi.on("session_tree", reset);
-  pi.on("session_compact", (_event, ctx) => {
-    softClearedIds.clear();
-    sealAsked = false;
-    failedAt = undefined;
-    reminded = 0;
-    lastCompactionTokens = ctx.getContextUsage()?.tokens ?? 0;
-  });
+  pi.on("session_compact", (_e, ctx) => clearWindow(ctx.getContextUsage()?.tokens ?? 0));
   pi.registerTool({
     name: "new_context_window",
     label: "New Context Window",
@@ -560,11 +576,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     parameters: Type.Object({ reason: Type.Optional(Type.String()) }),
     async execute(_id, _params, _signal, _onUpdate, ctx) {
       if (sealAsked) return reply("Compaction is already scheduled for this turn.", true);
-      const tokens = ctx.getContextUsage()?.tokens;
-      if (
-        lastCompactionTokens !== undefined &&
-        (tokens == null || tokens - lastCompactionTokens < 5_000)
-      ) {
+      const tok = ctx.getContextUsage()?.tokens;
+      if (lastTokens !== undefined && (tok == null || tok - lastTokens < 5_000)) {
         return reply("Context grew too little since the last compaction to seal again.", true);
       }
       sealAsked = true;
@@ -589,35 +602,27 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       const offset = params.offset ?? 0;
       const slice = full.slice(offset, offset + (params.limit ?? 32_000));
       const end = offset + slice.length;
-      const text =
-        end < full.length
-          ? `${slice}\n[truncated at ${end}/${full.length} chars; pass offset=${end}]`
-          : slice;
-      return reply(text, false, { id: params.id, length: full.length });
+      const note = `\n[truncated at ${end}/${full.length} chars; pass offset=${end}]`;
+      return reply(end < full.length ? slice + note : slice, false, {
+        id: params.id,
+        length: full.length,
+      });
     },
   });
-  pi.on("context", (event, ctx) => {
+  pi.on("context", (ev, ctx) => {
     if (!ctx.model) return;
-    const messages = applySoftClear(
-      event.messages,
-      ctx.sessionManager.buildSessionProjection(),
-      ctx.sessionManager.getBranch(),
-      ctx.model,
-      softClearedIds,
-      Date.now(),
-    );
-    if (messages) return { messages };
+    const proj = ctx.sessionManager.buildSessionProjection();
+    const branch = ctx.sessionManager.getBranch();
+    const soft = applySoftClear(ev.messages, proj, branch, ctx.model, softCleared, Date.now());
+    const messages = orderCompactedContext(soft ?? ev.messages, proj, branch);
+    if (messages !== ev.messages) return { messages };
   });
-  pi.on("context_with_system", (event) => {
-    captured = [...event.messages];
-  });
-  pi.on("turn_end", async (event, ctx) => {
+  pi.on("context_with_system", (ev) => ((captured = [...ev.messages]), undefined));
+  pi.on("turn_end", async (ev, ctx) => {
     const asked = sealAsked;
     sealAsked = false;
-    const { message: msg, toolResults } = event;
-    if (event.outcome !== "completed" || msg.role !== "assistant" || !ctx.model || !captured) {
-      return;
-    }
+    const { message: msg, toolResults } = ev;
+    if (ev.outcome !== "completed" || msg.role !== "assistant" || !ctx.model || !captured) return;
     const model = ctx.modelRegistry.find(msg.provider, msg.model) ?? ctx.model;
     const cfg = pi.getSettings().compaction;
     const ov = cfg?.modelOverrides?.[`${model.provider}/${model.id}`];
@@ -635,18 +640,15 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       const checkpoint = CONTEXT_CHECKPOINTS.filter((c) => used * 100 >= c * threshold).length;
       if (checkpoint <= reminded) return;
       reminded = checkpoint;
-      return { entries: [...event.entries, checkpointReminder(used, threshold)] };
+      return { entries: [...ev.entries, checkpointReminder(used, threshold)] };
     }
     if (!asked && failedAt !== undefined && used - failedAt < threshold / 10) return;
     const room = model.contextWindow - used;
     if (room < Math.min(20_000, Math.floor(model.contextWindow * 0.15))) return;
-    const rawOverhead = captured
-      .filter((m) => m.role === "system")
-      .reduce((s, m) => s + estimateTokens(m), 0);
-    const overhead = Math.min(rawOverhead, Math.floor(used / 2));
+    const sysTok = captured.reduce((s, m) => s + (m.role === "system" ? estimateTokens(m) : 0), 0);
+    const overhead = Math.min(sysTok, Math.floor(used / 2));
     const proj = ctx.sessionManager.buildSessionProjection();
-    const sealAt = Math.min(floor, max);
-    const draft = createDraft(proj, used, overhead, sealAt, keepRecent, softClearedIds);
+    const draft = createDraft(proj, used, overhead, Math.min(floor, max), keepRecent, softCleared);
     if (draft.items.length === 0) return;
     const level = msg.thinkingLevel ?? pi.getThinkingLevel();
     const base = [...convertToLlm(captured), ...convertToLlm([msg, ...toolResults])];
@@ -666,28 +668,23 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       }
       return;
     }
-    failedAt = undefined;
-    reminded = 0;
-    softClearedIds.clear();
-    lastCompactionTokens = outcome.stats.windowAfter;
-    const shouldContinue = toolResults.length > 0 || event.continue || event.context.canContinue;
+    clearWindow(outcome.stats.windowAfter);
+    const shouldContinue = toolResults.length > 0 || ev.continue || ev.context.canContinue;
     const details = { mode: "fork", ...outcome.stats };
     const drafts = buildBoundaryDrafts(draft, outcome.usage, details, shouldContinue);
-    return { entries: [...event.entries, ...drafts], continue: shouldContinue };
+    return { entries: [...ev.entries, ...drafts], continue: shouldContinue };
   });
-  pi.on("session_before_compact", async (event, ctx) => {
+  pi.on("session_before_compact", async (ev, ctx) => {
     if (!ctx.model) return;
-    const instructions = [FALLBACK_INSTRUCTIONS, event.customInstructions]
-      .filter(Boolean)
-      .join("\n\n");
+    const instr = [FALLBACK_INSTRUCTIONS, ev.customInstructions].filter(Boolean).join("\n\n");
     const stream: StreamFn = (m, c, opts) => ctx.modelRegistry.streamSimple(m, c, opts);
     const compaction = await compact(
-      event.preparation,
+      ev.preparation,
       ctx.model,
       undefined,
       undefined,
-      instructions,
-      event.signal,
+      instr,
+      ev.signal,
       pi.getThinkingLevel(),
       stream,
       undefined,
