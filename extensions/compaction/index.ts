@@ -31,6 +31,7 @@ export const SOFT_CLEAR_FLOOR_TOKENS = 5_000;
 export const FORK_START_SHARE = 0.85;
 export const FORK_MAX_ROUNDS = 8;
 export const FORK_WALL_CLOCK_MS = 180_000;
+const CONTEXT_CHECKPOINTS = [25, 50, 75, 90];
 
 export const COMPACTION_CHECKLIST = `Be complete on these, stated exactly:
 1. What the user asked for and every constraint, preference, boundary or decision they gave.
@@ -509,6 +510,18 @@ export async function runCompactionFork(
   }
 }
 
+function checkpointReminder(used: number, max: number): SessionBoundaryDraft {
+  const left = (max - used).toLocaleString("en-US");
+  const content =
+    `<context_window_reminder>\nYour current context window is ${Math.floor((used * 100) / max)}%` +
+    ` used; ${left} tokens remain. When it fills, the host compacts it and you continue the ` +
+    "task in a new window, with nothing asked of you; context_read(id) returns anything it " +
+    "clears. You can compact earlier yourself at a natural break by calling " +
+    "new_context_window: the host starts the same compaction it runs when the window fills, " +
+    "and you keep working.\n</context_window_reminder>";
+  return { type: "custom_message", customType: "context-window-reminder", content, display: false };
+}
+
 const reply = (text: string, isError = false, details: Record<string, unknown> = {}) => ({
   content: [{ type: "text" as const, text }],
   details,
@@ -519,13 +532,15 @@ export default function compactionExtension(pi: ExtensionAPI): void {
   let captured: AgentMessage[] | undefined;
   const softClearedIds = new Set<string>();
   let sealAsked = false;
-  let forkFailed = false;
+  let failedAt: number | undefined;
+  let reminded = 0;
   let lastCompactionTokens: number | undefined;
   const reset = () => {
     captured = undefined;
     softClearedIds.clear();
     sealAsked = false;
-    forkFailed = false;
+    failedAt = undefined;
+    reminded = 0;
     lastCompactionTokens = undefined;
   };
   pi.on("session_start", reset);
@@ -533,7 +548,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
   pi.on("session_compact", (_event, ctx) => {
     softClearedIds.clear();
     sealAsked = false;
-    forkFailed = false;
+    failedAt = undefined;
+    reminded = 0;
     lastCompactionTokens = ctx.getContextUsage()?.tokens ?? 0;
   });
   pi.registerTool({
@@ -608,13 +624,20 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     const def = DEFAULT_COMPACTION_SETTINGS;
     const reserve = ov?.reserveTokens ?? cfg?.reserveTokens ?? def.reserveTokens;
     const keepRecent = ov?.keepRecentTokens ?? cfg?.keepRecentTokens ?? def.keepRecentTokens;
+    const max = Number(process.env.PI_COMPACTION_MAX_TOKENS) || Infinity;
     const floor = model.contextWindow - reserve;
     if ((!(cfg?.enabled ?? def.enabled) && !asked) || floor <= 0) return;
     const used = ctx.getContextUsage()?.tokens;
     if (used == null) return;
-    const threshold = Math.floor(floor * FORK_START_SHARE);
-    if (used < threshold) forkFailed = false;
-    if (!asked && (used < threshold || forkFailed)) return;
+    const threshold = Math.min(Math.floor(floor * FORK_START_SHARE), max);
+    if (used < threshold) failedAt = undefined;
+    if (!asked && used < threshold) {
+      const checkpoint = CONTEXT_CHECKPOINTS.filter((c) => used * 100 >= c * threshold).length;
+      if (checkpoint <= reminded) return;
+      reminded = checkpoint;
+      return { entries: [...event.entries, checkpointReminder(used, threshold)] };
+    }
+    if (!asked && failedAt !== undefined && used - failedAt < threshold / 10) return;
     const room = model.contextWindow - used;
     if (room < Math.min(20_000, Math.floor(model.contextWindow * 0.15))) return;
     const rawOverhead = captured
@@ -622,7 +645,8 @@ export default function compactionExtension(pi: ExtensionAPI): void {
       .reduce((s, m) => s + estimateTokens(m), 0);
     const overhead = Math.min(rawOverhead, Math.floor(used / 2));
     const proj = ctx.sessionManager.buildSessionProjection();
-    const draft = createDraft(proj, used, overhead, floor, keepRecent, softClearedIds);
+    const sealAt = Math.min(floor, max);
+    const draft = createDraft(proj, used, overhead, sealAt, keepRecent, softClearedIds);
     if (draft.items.length === 0) return;
     const level = msg.thinkingLevel ?? pi.getThinkingLevel();
     const base = [...convertToLlm(captured), ...convertToLlm([msg, ...toolResults])];
@@ -635,14 +659,15 @@ export default function compactionExtension(pi: ExtensionAPI): void {
     };
     const outcome = await runCompactionFork(draft, model, base, room, stream, reqOpts);
     if (!outcome.ok) {
-      if (used >= threshold) forkFailed = true;
+      if (used >= threshold) failedAt = used;
       if (outcome.usage.totalTokens > 0) {
         const { provider, id } = model;
         pi.appendUsage({ kind: "compaction_fork", provider, model: id, usage: outcome.usage });
       }
       return;
     }
-    forkFailed = false;
+    failedAt = undefined;
+    reminded = 0;
     softClearedIds.clear();
     lastCompactionTokens = outcome.stats.windowAfter;
     const shouldContinue = toolResults.length > 0 || event.continue || event.context.canContinue;
